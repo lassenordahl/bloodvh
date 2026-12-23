@@ -9,7 +9,8 @@ The name is always lowercase: bloodvh. The type is `Bvh`.
 | `src/geometry.blood` | One ray or point against one box or triangle |
 | `src/*_tests.blood` | Hand-worked answers, tree rules, and random meshes against plain triangle math |
 | `examples/pick` | The program in the README, which must match it exactly |
-| `bench/` | bloodvh against three-mesh-bvh and parry3d: `bench/run.sh` |
+| `examples/shapes` | The code on the site's front page, which copies it from here |
+| `bench/` | bloodvh against three-mesh-bvh and parry3d: `bench/run.sh` writes `bench/results.jsonl`, which the site's bars come from |
 | `site/` | The website: `site/build.sh` writes `site/dist` |
 
 - Run `blood test` as you go, then `blood check && blood lint` once at the end.

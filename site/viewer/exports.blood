@@ -1,18 +1,18 @@
 /// What `site/viewer.js` can call. `view` is the number `view_new` returned.
 namespace viewer
 
-/// Builds the mesh and its tree, `segments` around the knot and `sides` around the tube.
+/// Makes `arteries` (0, 1, or 2 for one that splits) with up to seven blood `cells` around them.
 /// Returns 0 if that fails.
 @export("view_new")
-pub fn start(segments: u32, sides: u32) -> u64 {
-    let .Ok(scene) = try Scene.new(segments.to_u64(), sides.to_u64()) else { return 0 }
+pub fn start(arteries: u32, cells: u32) -> u64 {
+    let .Ok(scene) = try Scene.new(arteries.to_u64(), cells.to_u64()) else { return 0 }
     std.hot.box_new<Scene>(move scene)
 }
 
-/// Sets the picture's size in pixels.
+/// Sets the picture's size in pixels, and how many pixels wide each of its cells is.
 @export("view_resize")
-pub fn resize(view: u64, width: u32, height: u32) {
-    std.hot.with_box_mut<Scene, ()>(view) { mut s => s.resize(width.to_u64(), height.to_u64()) }
+pub fn resize(view: u64, width: u32, height: u32, cell: u32) {
+    std.hot.with_box_mut<Scene, ()>(view) { mut s => s.resize(width.to_u64(), height.to_u64(), cell.to_u64()) }
 }
 
 /// Turns the camera, in radians.
@@ -21,33 +21,31 @@ pub fn orbit(view: u64, turn: f32, tilt: f32) {
     std.hot.with_box_mut<Scene, ()>(view) { mut s => s.orbit(turn, tilt) }
 }
 
-/// Casts a ray under the pointer. `x` and `y` run from -1 to 1; anything outside hits nothing.
-/// Returns the triangle's number, or -1.
-@export("view_point")
-pub fn point(view: u64, x: f32, y: f32) -> i32 {
-    std.hot.with_box_mut<Scene, i32>(view) { mut s => s.point_at(x, y) }
-}
-
-/// How far the triangle `view_point` last hit is from the camera.
-@export("view_distance")
-pub fn distance(view: u64) -> f32 { std.hot.with_box<Scene, f32>(view) { s => s.distance } }
-
-/// Tests every triangle instead of using the tree when `on` is 1.
-@export("view_every")
-pub fn every(view: u64, on: u32) {
+/// Picks what to show: 0 boxes, 1 a ray, 2 the closest point, 3 refitting, 4 all of it.
+@export("view_show")
+pub fn show(view: u64, what: u32) {
     std.hot.with_box_mut<Scene, ()>(view) { mut s =>
-        s.every = on == 1
-        s.restart()
+        s.show = match what {
+            1 => .Ray
+            2 => .Closest
+            3 => .Refit
+            4 => .All
+            _ => .Boxes
+        }
     }
 }
 
-/// Which level of the tree's boxes to draw. 0 draws none.
-@export("view_boxes")
-pub fn boxes(view: u64, level: u32) {
-    std.hot.with_box_mut<Scene, ()>(view) { mut s => s.level = level.to_u64() }
+/// Aims the ray at what's under the pointer. `x` and `y` run from -1 to 1; anything outside
+/// lets go.
+@export("view_point")
+pub fn point(view: u64, x: f32, y: f32) {
+    std.hot.with_box_mut<Scene, ()>(view) { mut s =>
+        s.pointer = if x.abs() <= 1.0 && y.abs() <= 1.0 { .Some(math.Vec2.new(x, y)) } else { .None }
+    }
 }
 
-/// Moves every vertex to where it is at `time`, and refits the tree. Returns 0 if that fails.
+/// Moves the artery to where it is at `time`, in seconds, and refits its tree. Returns 0 if that
+/// fails.
 @export("view_move")
 pub fn move_to(view: u64, time: f32) -> u32 {
     std.hot.with_box_mut<Scene, u32>(view) { mut s =>
@@ -56,23 +54,7 @@ pub fn move_to(view: u64, time: f32) -> u32 {
     }
 }
 
-/// Draws the whole picture in squares of `block` pixels.
-@export("view_draft")
-pub fn draft(view: u64, block: u32) {
-    std.hot.with_box_mut<Scene, ()>(view) { mut s => s.draft(block.to_u64()) }
-}
-
-/// Draws the next `pixels` at full size. Returns 0 once the picture is finished.
-@export("view_refine")
-pub fn refine(view: u64, pixels: u32) -> u32 {
-    std.hot.with_box_mut<Scene, u32>(view) { mut s => s.refine(pixels.to_u64()) }
-}
-
-/// How many rays have been cast so far.
-@export("view_rays")
-pub fn rays(view: u64) -> f64 { std.hot.with_box<Scene, f64>(view) { s => s.rays.to_f64() } }
-
-/// Copies the picture out as RGBA, with the boxes and the pointed-at triangle on top.
+/// Draws the picture into `out`, as RGBA.
 @export("view_paint")
 pub fn paint(view: u64, mut out: [u8]) {
     let scene = std.hot.box_take<Scene>(view)

@@ -1,157 +1,138 @@
-/// Turns rays into grey.
+/// Draws the mesh in red dots with a white outline, by casting a ray through each cell.
 namespace viewer
 
-priv const LIGHT: math.Vec3 = math.Vec3 { x: 0.48, y: 0.8, z: 0.36 }
+priv const LIGHT: math.Vec3 = math.Vec3 { x: -0.52, y: 0.72, z: 0.46 }
 
-pub fn Scene.draft(mut s: Scene, block: u64) {
-    for at in 0..squares(s, block) { draw_square(mut s, block, at) }
-    s.restart()
+// The order in which an 8 by 8 square of cells fills up as it gets brighter.
+priv const DITHER: [u8; 64] = [
+    0u8, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26,
+    12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
+    3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25,
+    15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
+]
+
+/// Casts the rays, then fills `out` with RGBA.
+pub fn Scene.paint(mut s: Scene, mut out: [u8]) {
+    trace(mut s)
+    let wide = columns(s)
+    for y in 0..rows(s) {
+        for x in 0..wide {
+            let at = y * wide + x
+            if is_outline(s, x, y) {
+                fill(s, mut out, x, y, 255, 255, 255)
+            } else if s.light[at] * 64.0 > DITHER[y % 8 * 8 + x % 8].to_f32() + 0.5 {
+                fill(s, mut out, x, y, 255, 66, 88)
+            } else { fill(s, mut out, x, y, 0, 0, 0) }
+        }
+    }
+    draw_steps(s, mut out)
 }
 
-pub fn Scene.refine(mut s: Scene, pixels: u64) -> u32 {
-    for _ in 0..pixels {
-        if s.sample == SAMPLES { return 0 }
-        let at = s.next
-        s.next += 1
-        if s.block > 1 {
-            draw_square(mut s, s.block, at)
-            if s.next == squares(s, s.block) {
-                s.next = 0
-                s.block /= 2
+priv fn trace(mut s: Scene) {
+    let wide = columns(s)
+    let tall = rows(s)
+    let lit = false
+    for y in 0..tall {
+        for x in 0..wide {
+            let ray = bloodvh.screen_ray(s.inverse, (x.to_f32() + 0.5) / wide.to_f32() * 2.0 - 1.0, 1.0 - (y.to_f32() + 0.5) / tall.to_f32() * 2.0)
+            let light: f32 = 0.0
+            let depth = std.f32.INFINITY
+            if s.bvh.raycast(ray) is .Some(hit) {
+                let at = ray.at(hit.t)
+                depth = at.distance(ray.origin)
+                let n = if hit.side == bloodvh.Side.Front { hit.normal } else { hit.normal.neg() }
+                let facing = n.dot(LIGHT)
+                // Every other cell shares its left neighbor's shadow, which halves the shadow rays.
+                if (x + y) % 2 == 0 || x == 0 || (s.depth[y * wide + x - 1] - depth).abs() > 0.3 {
+                    lit = facing > 0.0 && !s.bvh.occluded(math.Ray.new(at.add(n.scale(s.distance * 0.0005)), LIGHT))
+                }
+                light = 0.1 + if lit { facing.max(0.0) * 0.75 } else { 0.0 }
             }
-            continue
-        }
-        let x = (at % s.width).to_f32() + random(mut s)
-        let y = (at / s.width).to_f32() + random(mut s)
-        let light = shade(mut s, x, y, true)
-        s.light[at] = if s.sample == 0 { light } else { s.light[at] + light }
-        s.grey[at] = to_grey(s.light[at] / (s.sample + 1).to_f32())
-        if s.next == s.grey.len() {
-            s.next = 0
-            s.sample += 1
+            s.light[y * wide + x] = light
+            s.depth[y * wide + x] = depth
         }
     }
-    1
 }
 
-priv fn columns(s: Scene, block: u64) -> u64 { (s.width + block - 1) / block }
+// Whether something much nearer starts right beside this cell.
+priv fn is_outline(s: Scene, x: u64, y: u64) -> bool {
+    let wide = columns(s)
+    let at = y * wide + x
+    let near = s.depth[at] - s.distance * 0.025
+    if x > 0 && s.depth[at - 1] < near { return true }
+    if x + 1 < wide && s.depth[at + 1] < near { return true }
+    if y > 0 && s.depth[at - wide] < near { return true }
+    y + 1 < rows(s) && s.depth[at + wide] < near
+}
 
-priv fn squares(s: Scene, block: u64) -> u64 { columns(s, block) * ((s.height + block - 1) / block) }
-
-priv fn draw_square(mut s: Scene, block: u64, at: u64) {
-    let left = at % columns(s, block) * block
-    let top = at / columns(s, block) * block
-    let half = block.to_f32() * 0.5
-    let grey = to_grey(shade(mut s, left.to_f32() + half, top.to_f32() + half, false))
-    for y in top..std.num.min(top + block, s.height) {
-        for x in left..std.num.min(left + block, s.width) { s.grey[y * s.width + x] = grey }
+priv fn fill(s: Scene, mut out: [u8], x: u64, y: u64, red: u8, green: u8, blue: u8) {
+    for row in y * s.cell..std.num.min((y + 1) * s.cell, s.height) {
+        for column in x * s.cell..std.num.min((x + 1) * s.cell, s.width) {
+            let at = (row * s.width + column) * 4
+            out[at] = red
+            out[at + 1] = green
+            out[at + 2] = blue
+            out[at + 3] = 255
+        }
     }
 }
 
-// One ray to the mesh, one from there to the light, and one more to see how open the spot is.
-priv fn shade(mut s: Scene, x: f32, y: f32, soft: bool) -> f32 {
-    let ray = bloodvh.screen_ray(s.inverse, x / s.width.to_f32() * 2.0 - 1.0, 1.0 - y / s.height.to_f32() * 2.0)
-    let .Some(hit) = nearest(mut s, ray) else { return 0.0 }
-    let n = if hit.side == bloodvh.Side.Front { hit.normal } else { hit.normal.neg() }
-    let start = ray.at(hit.t).add(n.scale(0.001))
-    let facing = n.dot(LIGHT)
-    let sun = if facing > 0.0 && !blocked(mut s, math.Ray.new(start, LIGHT)) { facing } else { 0.0 }
-    let open = if !soft { 0.6f32 } else if blocked(mut s, math.Ray.new(start, scatter(mut s, n))) { 0.0 } else { 1.0 }
-    0.5 * sun + 0.14 * open
-}
-
-priv fn nearest(mut s: Scene, ray: math.Ray) -> Option<bloodvh.Hit> {
-    s.rays += 1
-    if s.every { nearest_of_every(s.positions, s.indices, ray) } else { s.bvh.raycast(ray) }
-}
-
-priv fn blocked(mut s: Scene, ray: math.Ray) -> bool {
-    s.rays += 1
-    if s.every { nearest_of_every(s.positions, s.indices, ray).is_some() } else { s.bvh.occluded(ray) }
-}
-
-// What you'd write without a tree.
-priv fn nearest_of_every(positions: [f32], indices: [u32], ray: math.Ray) -> Option<bloodvh.Hit> {
-    let best: Option<bloodvh.Hit> = .None
-    let limit = std.f32.INFINITY
-    for triangle in 0..indices.len() / 3 {
-        let a = corner(positions, indices[triangle * 3])
-        let ab = corner(positions, indices[triangle * 3 + 1]).sub(a)
-        let ac = corner(positions, indices[triangle * 3 + 2]).sub(a)
-        let p = ray.dir.cross(ac)
-        let det = ab.dot(p)
-        let from = ray.origin.sub(a)
-        let u = from.dot(p) / det
-        if !(u >= 0.0 && u <= 1.0) { continue }
-        let q = from.cross(ab)
-        let v = ray.dir.dot(q) / det
-        if !(v >= 0.0 && u + v <= 1.0) { continue }
-        let t = ac.dot(q) / det
-        if !(t >= 0.0 && t < limit) { continue }
-        limit = t
-        best = .Some(bloodvh.Hit {
-            triangle: triangle.to_u32(), t, u, v
-            normal: ab.cross(ac).normalize_or_zero()
-            side: if det > 0.0 { .Front } else { .Back }
-        })
-    }
-    best
-}
-
-@inline(always)
-priv fn corner(positions: [f32], index: u32) -> math.Vec3 {
-    let at = index.to_u64() * 3
-    math.Vec3.new(positions[at], positions[at + 1], positions[at + 2])
-}
-
-// A random direction away from the surface, mostly along its normal.
-priv fn scatter(mut s: Scene, n: math.Vec3) -> math.Vec3 {
-    let up = random(mut s) * 2.0 - 1.0
-    let (sin, cos) = std.f32.sin_cos(random(mut s) * std.f32.TAU)
-    let flat = (1.0 - up * up).max(0.0).sqrt()
-    n.scale(1.001).add(math.Vec3.new(flat * cos, up, flat * sin))
-}
-
-// Xorshift, from 0 up to 1.
-@overflow(wrap)
-priv fn random(mut s: Scene) -> f32 {
-    s.noise = s.noise ^ (s.noise << 13)
-    s.noise = s.noise ^ (s.noise >> 17)
-    s.noise = s.noise ^ (s.noise << 5)
-    (s.noise >> 8).to_f32() / 16777216.0
-}
-
-priv fn to_grey(light: f32) -> u8 { (light.max(0.0).min(1.0).sqrt() * 255.0).to_u8() }
-
-pub fn Scene.paint(s: Scene, mut out: [u8]) {
-    for at in 0..s.grey.len() {
-        let grey = s.grey[at]
-        out[at * 4] = grey
-        out[at * 4 + 1] = grey
-        out[at * 4 + 2] = grey
-        out[at * 4 + 3] = 255
-    }
-    if s.level > 0 {
-        s.bvh.for_each_box(s.level) { box => draw_box(s, mut out, box) }
-    }
-    if s.pointed is .Some(hit) {
-        let first = hit.triangle.to_u64() * 3
-        let a = corner(s.positions, s.indices[first])
-        let b = corner(s.positions, s.indices[first + 1])
-        let c = corner(s.positions, s.indices[first + 2])
-        let middle = a.scale(1.0 - hit.u - hit.v).add(b.scale(hit.u)).add(c.scale(hit.v))
-        line(s, mut out, a, b, 1.0)
-        line(s, mut out, b, c, 1.0)
-        line(s, mut out, c, a, 1.0)
-        line(s, mut out, middle, middle.add(hit.normal.scale(0.7)), 1.0)
+priv fn draw_steps(s: Scene, mut out: [u8]) {
+    match s.show {
+        .Boxes => draw_boxes(s, mut out, (s.time * 1.2).to_u64() % 9)
+        .Refit => draw_boxes(s, mut out, 5)
+        .Ray => draw_ray(s, mut out)
+        .Closest => draw_closest(s, mut out)
+        .All => {
+            draw_boxes(s, mut out, 3)
+            draw_ray(s, mut out)
+            draw_closest(s, mut out)
+        }
     }
 }
 
-priv fn draw_box(s: Scene, mut out: [u8], box: math.Aabb) {
+priv fn draw_boxes(s: Scene, mut out: [u8], level: u64) {
+    s.bvh.for_each_box(level) { box => draw_box(s, mut out, box, 0.7) }
+}
+
+// The ray, the triangle it hits, and the boxes it goes through on the way.
+priv fn draw_ray(s: Scene, mut out: [u8]) {
+    let ray = shown_ray(s)
+    let hit = s.bvh.raycast(ray)
+    let end = if hit is .Some(h) { h.t } else { 2.0 }
+    for level in 0..14 {
+        s.bvh.for_each_box(level) { box =>
+            if ray.intersect_aabb(box) is .Some(t) && t <= end { draw_box(s, mut out, box, 0.3) }
+        }
+    }
+    draw_dot(s, mut out, ray.origin)
+    line(s, mut out, ray.origin, ray.at(end), 1.0, 2)
+    if hit is .Some(h) { draw_dot(s, mut out, ray.at(h.t)) }
+}
+
+// The point, the nearest place on the mesh, and a circle as wide as the gap between them.
+priv fn draw_closest(s: Scene, mut out: [u8]) {
+    let point = circling(s, -0.45)
+    let .Some(near) = s.bvh.closest_point(point) else { return }
+    draw_dot(s, mut out, point)
+    draw_dot(s, mut out, near.point)
+    line(s, mut out, point, near.point, 1.0, 2)
+    let right = math.Vec3.new(std.f32.cos(s.turn), 0.0, 0.0 - std.f32.sin(s.turn))
+    let up = math.Vec3.new(std.f32.sin(s.turn), 0.0, std.f32.cos(s.turn)).cross(right)
+    let last = point.add(right.scale(near.distance))
+    for i in 1..=48 {
+        let (sin, cos) = std.f32.sin_cos(std.f32.TAU * i.to_f32() / 48.0)
+        let next = point.add(right.scale(cos * near.distance)).add(up.scale(sin * near.distance))
+        line(s, mut out, last, next, 0.6, 1)
+        last = next
+    }
+}
+
+priv fn draw_box(s: Scene, mut out: [u8], box: math.Aabb, strength: f32) {
     // Corners are numbered by which of x, y and z are at their far end.
     for from in 0..8 {
         for axis in [1u64, 2, 4] {
-            if from & axis == 0 { line(s, mut out, box_corner(box, from), box_corner(box, from | axis), 0.3) }
+            if from & axis == 0 { line(s, mut out, box_corner(box, from), box_corner(box, from | axis), strength, 1) }
         }
     }
 }
@@ -164,19 +145,28 @@ priv fn box_corner(box: math.Aabb, which: u64) -> math.Vec3 {
     )
 }
 
+priv fn draw_dot(s: Scene, mut out: [u8], at: math.Vec3) {
+    let p = on_screen(s, at)
+    for y in 0..9 { for x in 0..9 { blend(s, mut out, p.x + x.to_f32() - 4.0, p.y + y.to_f32() - 4.0, 1.0) } }
+}
+
 // The camera never gets close enough for a line to pass behind it.
-priv fn line(s: Scene, mut out: [u8], from: math.Vec3, to: math.Vec3, strength: f32) {
+priv fn line(s: Scene, mut out: [u8], from: math.Vec3, to: math.Vec3, strength: f32, thick: u64) {
     let a = on_screen(s, from)
     let b = on_screen(s, to)
     let steps = (b.x - a.x).abs().max((b.y - a.y).abs()).max(1.0).min(4000.0)
     for i in 0..=steps.to_u64() {
         let p = a.lerp(b, i.to_f32() / steps)
-        if p.x < 0.0 || p.y < 0.0 || p.x >= s.width.to_f32() || p.y >= s.height.to_f32() { continue }
-        let at = (p.y.to_u64() * s.width + p.x.to_u64()) * 4
-        for channel in 0..3 {
-            let under = out[at + channel].to_f32()
-            out[at + channel] = (under + (255.0 - under) * strength).to_u8()
-        }
+        for y in 0..thick { for x in 0..thick { blend(s, mut out, p.x + x.to_f32(), p.y + y.to_f32(), strength) } }
+    }
+}
+
+priv fn blend(s: Scene, mut out: [u8], x: f32, y: f32, strength: f32) {
+    if !(x >= 0.0 && y >= 0.0 && x < s.width.to_f32() && y < s.height.to_f32()) { return }
+    let at = (y.to_u64() * s.width + x.to_u64()) * 4
+    for channel in 0..3 {
+        let under = out[at + channel].to_f32()
+        out[at + channel] = (under + (255.0 - under) * strength).to_u8()
     }
 }
 

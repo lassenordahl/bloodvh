@@ -22,33 +22,56 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 
 priv fn build() needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let page = std.sys.Fs.read_text("site/page.html")?
+    std.sys.Fs.make_dir_all("site/dist/docs")?
+
+    let home = std.sys.Fs.read_text("site/home.html")?
+    let runs = std.sys.Fs.read_text("bench/results.jsonl")?
+    for what in ["build", "raycast", "closest_point", "refit", "total"] { home = home.replace("{bars $what}", bars(runs, what)?) }
+    let shapes = std.sys.Fs.read_text("examples/shapes/shapes.blood")?
+    for name in ["boxes", "look", "reach", "beat"] { home = home.replace("{code $name}", highlight(function(shapes, name)?)) }
+    write("site/dist/index.html", fill(page, Page { title: "bloodvh", root: "./", body: home }))?
+
     let readme = std.sys.Fs.read_text("README.md")?
     let example = std.sys.Fs.read_text("examples/pick/main.blood")?
     if !readme.contains(example) { fail Problem { what: "the README's example isn't examples/pick/main.blood" } }
-    let page = std.sys.Fs.read_text("site/page.html")?
-    let viewer = std.sys.Fs.read_text("site/viewer.html")?
-    let api = reference(std.sys.Fs.read_text("src/bloodvh.blood")?)
-
-    std.sys.Fs.make_dir_all("site/dist/docs")?
     // The page has its own title and links, so start at the first section.
     let start = readme.find("## Install") catch { std.NotFound => fail Problem { what: "the README has no Install section" } }
-    let home = "$viewer${html(readme[start..readme.len()].clone())}"
-    write("site/dist/index.html", fill(page, Page { title: "bloodvh", root: "./", body: home }))?
-    write("site/dist/docs/index.html", fill(page, Page { title: "bloodvh API", root: "../", body: html(api) }))?
-    write("site/dist/docs/index.md", api)?
+    let docs = "${readme[start..readme.len()]}\n${reference(std.sys.Fs.read_text("src/bloodvh.blood")?)}"
+    let body = std.sys.Fs.read_text("site/docs.html")?.replace("{body}", html(docs))
+    write("site/dist/docs/index.html", fill(page, Page { title: "bloodvh docs", root: "../", body }))?
+    write("site/dist/docs/index.md", docs)?
 }
 
 priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write(path, std.bytes.of_str(text))?
 }
 
-priv fn html(text: str) -> str { md.to_html_with(text, md.Options.plain()) }
-
 // `root` leads from the page to the site's top folder.
 priv struct Page { title: str, root: str, body: str }
 
 priv fn fill(template: str, page: Page) -> str {
     template.replace("{title}", page.title).replace("{root}", page.root).replace("{body}", page.body)
+}
+
+// Markdown to HTML, with the Blood in it highlighted.
+priv fn html(text: str) -> str {
+    let out = ""
+    let part = ""
+    let in_blood = false
+    for line in text.lines() {
+        if !in_blood && line == "```blood" {
+            out.push(md.to_html_with(part, md.Options.plain()))
+            part = ""
+            in_blood = true
+        } else if in_blood && line == "```" {
+            out.push(highlight(part))
+            part = ""
+            in_blood = false
+        } else { part.push("$line\n") }
+    }
+    out.push(md.to_html_with(part, md.Options.plain()))
+    out
 }
 
 // Turns a file's `///` comments and public signatures into Markdown.
@@ -88,7 +111,7 @@ priv fn reference(source: str) -> str {
         }
         if !line.starts_with("@") { doc = "" }
     }
-    "$intro\n## Functions\n\n$functions## Types\n\n$types"
+    "## API\n$intro\n## Functions\n\n$functions## Types\n\n$types"
 }
 
 priv fn comment(line: str) -> str { if line.len() > 4 { "${line[4..line.len()]}\n" } else { "\n" } }

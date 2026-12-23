@@ -1,0 +1,48 @@
+/// One small function for each thing bloodvh does. `Pen` stands in for however you draw.
+namespace shapes
+
+pub fn boxes(positions: [f32], indices: [u32], mut pen: Pen) fails { bloodvh.Error } {
+    let bvh = bloodvh.Bvh.build(positions, indices)?
+    bvh.for_each_box(4) { box => pen.outline(box) }
+}
+
+pub fn look(bvh: bloodvh.Bvh, eye: math.Vec3, target: math.Vec3, mut pen: Pen) {
+    let ray = math.Ray.new(eye, target.sub(eye))
+    if bvh.raycast(ray) is .Some(hit) {
+        pen.line(eye, ray.at(hit.t))
+    }
+}
+
+pub fn reach(bvh: bloodvh.Bvh, point: math.Vec3, mut pen: Pen) {
+    if bvh.closest_point(point) is .Some(near) {
+        pen.circle(point, near.distance)
+        pen.line(point, near.point)
+    }
+}
+
+pub fn beat(mut bvh: bloodvh.Bvh, moved: [f32], indices: [u32], mut pen: Pen) fails { bloodvh.Error } {
+    bvh.refit(moved, indices)?
+    bvh.for_each_box(5) { box => pen.outline(box) }
+}
+
+/// Counts what it was asked to draw.
+@derive(Copy)
+pub struct Pen { pub lines: u64 = 0, pub circles: u64 = 0, pub boxes: u64 = 0 }
+
+pub fn Pen.line(mut pen: Pen, _from: math.Vec3, _to: math.Vec3) { pen.lines += 1 }
+
+pub fn Pen.circle(mut pen: Pen, _middle: math.Vec3, _radius: f32) { pen.circles += 1 }
+
+pub fn Pen.outline(mut pen: Pen, _box: math.Aabb) { pen.boxes += 1 }
+
+test "the front page's code runs" {
+    let positions = [0.0f32, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 4.0, 0.0]
+    let indices = [0u32, 1, 2]
+    let pen = Pen {}
+    boxes(positions, indices, mut pen)?
+    let bvh = bloodvh.Bvh.build(positions, indices)?
+    look(bvh, math.Vec3.new(3.0, 1.0, 5.0), math.Vec3.new(3.0, 1.0, 0.0), mut pen)
+    reach(bvh, math.Vec3.new(6.0, 1.0, 0.0), mut pen)
+    beat(mut bvh, positions, indices, mut pen)?
+    assert pen.boxes == 2 && pen.lines == 2 && pen.circles == 1
+}

@@ -1,0 +1,34 @@
+<div class="stage">
+<figure class="scene"><canvas data-arteries="2" data-cells="7" tabindex="0" role="img" aria-label="A thick artery that splits and beats, with red blood cells around it, drawn by casting rays through bloodvh. Drag or use the arrow keys to turn it."></canvas></figure>
+<div class="side">
+<header>
+<h1>bloodvh</h1>
+<p>Fast raycasts and closest-point queries on triangle meshes, for <a href="https://blood-lang.org">Blood</a>.</p>
+<p><a href="./docs/">Docs</a> · <a href="https://github.com/lassenordahl/bloodvh">GitHub</a></p>
+</header>
+<ol class="steps">
+<li class="is-on"><h2><button aria-pressed="true">Build</button></h2>
+<p>Put the triangles in a box and split it in two. Repeat until each box holds only a few.</p>
+{bars build}</li>
+<li><h2><button aria-pressed="false">Raycast</button></h2>
+<p>If a ray misses a box, it misses everything inside. Only a few triangles are left to test.</p>
+{bars raycast}</li>
+<li><h2><button aria-pressed="false">Closest point</button></h2>
+<p>Search the nearest box first, then skip any box farther away than the best point so far.</p>
+{bars closest_point}</li>
+<li><h2><button aria-pressed="false">Refit</button></h2>
+<p>When the mesh moves, keep the tree and resize its boxes.</p>
+{bars refit}</li>
+<li><h2><button aria-pressed="false">Total</button></h2>
+{bars total}</li>
+</ol>
+<p class="ld-caption">500,000 triangles and rays, 100,000 points, one thread of an i9-11900K. <a href="./docs/#speed">Details</a></p>
+</div>
+</div>
+<div class="shapes">
+{code boxes}<figure class="scene"><canvas data-arteries="0" data-cells="1" data-show="0" role="img" aria-label="A red blood cell inside the tree's boxes"></canvas></figure>
+{code look}<figure class="scene"><canvas data-arteries="0" data-cells="3" data-show="1" role="img" aria-label="A ray hitting one of three red blood cells"></canvas></figure>
+{code reach}<figure class="scene"><canvas data-arteries="1" data-cells="3" data-show="2" role="img" aria-label="A circling point joined to the nearest place on an artery or blood cell"></canvas></figure>
+{code beat}<figure class="scene"><canvas data-arteries="2" data-cells="0" data-show="3" role="img" aria-label="Boxes following an artery as it beats"></canvas></figure>
+</div>
+<script type="module" src="./viewer.js"></script>

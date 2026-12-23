@@ -1,1 +1,1 @@
-Workspace { members: [".", "bench/blood", "examples/pick", "site/build", "site/viewer"] }
+Workspace { members: [".", "bench/blood", "examples/pick", "examples/shapes", "site/build", "site/viewer"] }
