@@ -1,7 +1,7 @@
 #!/bin/sh
 # Redraws the link preview and the icons in this folder. They're committed, so the site's build
 # doesn't need ffmpeg. Needs Blood, Clang with wasm-ld, Node, and ffmpeg (or FFMPEG=/path/to/it).
-# `render.sh post.mp4` also makes a square video for posting, next to the others. Don't commit it.
+# `render.sh post.mp4` also makes a video for posting, next to the others. Don't commit it.
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD

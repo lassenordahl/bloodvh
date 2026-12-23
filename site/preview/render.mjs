@@ -1,5 +1,6 @@
-// Draws preview.mp4, its first frame as preview.png, a wide card.png and the icons. Given a second
-// path, also writes a square video there, for posting. render.sh runs this.
+// Draws preview.mp4, its first frame as preview.png, a close-up as card.png, link.png with the words
+// on it, and the icons. Given a second path, also writes link.png as a video there, for posting.
+// render.sh runs this.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -26,8 +27,10 @@ await film("preview.mp4", preview, 25);
 writeFileSync("preview.png", png(preview.width, preview.height, preview.frame(0)));
 const card = scene({ width: 1740, height: 1450, dot: 5, crop: { x: 270, y: 330, width: 1200, height: 630 } });
 writeFileSync("card.png", png(card.width, card.height, card.frame(0)));
-// X shrinks most videos to 720 pixels, where these dots are still whole.
-if (process.argv[3]) await film(process.argv[3], scene({ width: 1080, height: 1080, dot: 6 }), 14);
+// What a link on X shows: the scene off to the right, and words.png on the left.
+const link = scene({ width: 1080, height: 900, dot: 4, crop: { x: -396, y: 120, width: 1200, height: 630 } });
+await encode("link.png", link, 1, "words.png", ["-pix_fmt", "rgb24", "-update", "1"]);
+if (process.argv[3]) await film(process.argv[3], link, 14, "words.png");
 
 function scene({ width, height, dot, crop = { x: 0, y: 0, width, height } }) {
   const view = blood.view_new(2, 7);
@@ -42,10 +45,13 @@ function scene({ width, height, dot, crop = { x: 0, y: 0, width, height } }) {
     blood.view_move(view, START + (i / FRAMES) * SECONDS);
     blood.view_paint(view, pixels, size);
     const all = Buffer.from(blood.memory.buffer, pixels, size);
+    // Black wherever the crop is bigger than the picture.
     const out = Buffer.alloc(crop.width * crop.height * 4);
-    for (let y = 0; y < crop.height; y++) {
-      const from = ((y + crop.y) * width + crop.x) * 4;
-      all.copy(out, y * crop.width * 4, from, from + crop.width * 4);
+    for (let at = 3; at < out.length; at += 4) out[at] = 255;
+    const left = Math.max(crop.x, 0);
+    const right = Math.min(crop.x + crop.width, width);
+    for (let y = Math.max(crop.y, 0); y < Math.min(crop.y + crop.height, height); y++) {
+      all.copy(out, ((y - crop.y) * crop.width + left - crop.x) * 4, (y * width + left) * 4, (y * width + right) * 4);
     }
     return out;
   }
@@ -61,19 +67,28 @@ function scene({ width, height, dot, crop = { x: 0, y: 0, width, height } }) {
   return { width: crop.width, height: crop.height, frame };
 }
 
-async function film(path, { width, height, frame }, quality) {
+async function film(path, scene, quality, words) {
+  const { frame } = scene;
   const first = frame(0);
   const last = frame(FRAMES - 1);
   const step = Math.max(changed(first, frame(1)), changed(frame(FRAMES - 2), last));
   const seam = changed(last, first);
   if (seam > step * 1.15) throw new Error(`${path} jumps: ${seam} pixels change where it loops, and ${step} in a normal frame`);
 
+  await encode(path, scene, FRAMES, words, [
+    ..."-colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v libx264 -preset veryslow -profile:v high".split(" "),
+    ..."-movflags +faststart -an -f mp4 -crf".split(" "), `${quality}`,
+  ], "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p");
+}
+
+// Sends frames to ffmpeg, with the picture in `words` on top if there is one.
+async function encode(path, { width, height, frame }, count, words, options, filter = "null") {
   const ffmpeg = spawn(process.env.FFMPEG ?? "ffmpeg", [
     ..."-v error -y -f rawvideo -pix_fmt rgba -r 30".split(" "), "-s", `${width}x${height}`, "-i", "-",
-    ..."-vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709".split(" "),
-    ..."-c:v libx264 -preset veryslow -profile:v high -movflags +faststart -an -f mp4 -crf".split(" "), `${quality}`, path,
+    ...(words ? ["-i", words, "-filter_complex", `[0][1]overlay=format=gbrp,${filter}`] : ["-vf", filter]),
+    ...options, path,
   ], { stdio: ["pipe", "inherit", "inherit"] });
-  for (let i = 0; i < FRAMES; i++) if (!ffmpeg.stdin.write(frame(i))) await once(ffmpeg.stdin, "drain");
+  for (let i = 0; i < count; i++) if (!ffmpeg.stdin.write(frame(i))) await once(ffmpeg.stdin, "drain");
   ffmpeg.stdin.end();
   const [code] = await once(ffmpeg, "close");
   if (code) throw new Error(`ffmpeg failed: ${code}`);
