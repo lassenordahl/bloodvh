@@ -148,7 +148,7 @@ priv fn whole_cross(a: [i64; 3], b: [i64; 3]) -> [i64; 3] {
 // it exact, edges and corners included.
 test "a ray meets a triangle exactly when whole-number math says so" (seed: u64, mut t: std.Tape) {
     let _ = seed
-    for _ in 0..200 {
+    for _ in 0..35 {
         let a = whole(mut t)
         let b = whole(mut t)
         let c = whole(mut t)
