@@ -13,7 +13,7 @@ cp -R package.blood package.lock workspace.blood src bench examples site "$work"
 # render.mjs fails if the end doesn't meet the start.
 for name in artery cell scene; do
   file=$work/site/viewer/$name.blood
-  sed -E -e 's/time \* 0\.[2-8]([^0-9])/time * 0.7\1/g' -e 's/time \* 2\.6/time * 2.8/' \
+  sed -E -e 's/time \* 0\.(25|[2-8])([^0-9])/time * 0.7\2/g' -e 's/time \* 2\.6/time * 2.8/' \
     -e 's/cell\.phase \* 3\.1 \+ time \* 0\.23/0.0/' "$file" > "$file.new"
   mv "$file.new" "$file"
 done

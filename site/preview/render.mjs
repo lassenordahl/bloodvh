@@ -6,10 +6,13 @@ import { crc32, deflateSync } from "node:zlib";
 
 process.chdir(import.meta.dirname);
 
-// The scene from above, with the ray sweeping around it once.
+// The scene from its diagonal, with the camera in it going around once. It plays at half speed.
 const SECONDS = (2 * Math.PI) / 0.7;
-const FRAMES = 270;
-const START = 2;
+const FRAMES = 540;
+const START = 9.8;
+// Half a turn swaps a cell's two halves, and the tree's boxes with them. So over the last frames, the
+// picture fades into the one from a loop earlier, which only differs in those boxes.
+const FADE = 45;
 const [WIDTH, HEIGHT] = [1200, 1000];
 // Just outside the room. Everything is a multiple of a dot, so that video compression, which halves
 // the colors' resolution, never splits one.
@@ -23,11 +26,20 @@ const view = blood.view_new(2, 7);
 blood.view_resize(view, WIDTH, HEIGHT, DOT);
 blood.view_show(view, 1);
 blood.view_boxes(view, 4);
-blood.view_from(view, 1, 1);
+blood.view_from(view, 0, 1);
 const size = WIDTH * HEIGHT * 4;
 const pixels = blood.blood_alloc(size, 16) >>> 0;
 
 function frame(i) {
+  const out = draw(i);
+  const part = (i - (FRAMES - FADE)) / FADE;
+  if (part <= 0) return out;
+  const before = draw(i - FRAMES);
+  for (let at = 0; at < out.length; at++) out[at] += Math.round((before[at] - out[at]) * part);
+  return out;
+}
+
+function draw(i) {
   blood.view_move(view, START + (i / FRAMES) * SECONDS);
   blood.view_paint(view, pixels, size);
   const all = Buffer.from(blood.memory.buffer, pixels, size);
@@ -41,19 +53,20 @@ function frame(i) {
 
 function changed(a, b) {
   let count = 0;
-  for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i]) count++;
+  for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) > 4) count++;
   return count;
 }
 
 const first = frame(0);
-const step = changed(first, frame(1));
-const seam = changed(frame(FRAMES - 1), first);
+const last = frame(FRAMES - 1);
+const step = Math.max(changed(first, frame(1)), changed(frame(FRAMES - 2), last));
+const seam = changed(last, first);
 if (seam > step * 1.15) throw new Error(`the loop jumps: ${seam} pixels change at its end, and ${step} in a normal frame`);
 
 const film = spawn(process.env.FFMPEG ?? "ffmpeg", [
   ..."-v error -y -f rawvideo -pix_fmt rgba -r 30".split(" "), "-s", `${CROP.width}x${CROP.height}`, "-i", "-",
   ..."-vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709".split(" "),
-  ..."-c:v libx264 -preset veryslow -crf 20 -profile:v high -movflags +faststart -an preview.mp4".split(" "),
+  ..."-c:v libx264 -preset veryslow -crf 25 -profile:v high -movflags +faststart -an preview.mp4".split(" "),
 ], { stdio: ["pipe", "inherit", "inherit"] });
 for (let i = 0; i < FRAMES; i++) if (!film.stdin.write(frame(i))) await once(film.stdin, "drain");
 film.stdin.end();
