@@ -17,6 +17,7 @@ The name is always lowercase: bloodvh. The type is `Bvh`.
 | `examples/yard` | A whole program: clicking on objects, and a ball that bounces off them |
 | `bench/` | bloodvh against three-mesh-bvh and parry3d: `bench/run.sh` writes `bench/results.jsonl`, which the site's bars come from |
 | `site/` | The website: `site/build.sh` writes `site/dist` |
+| `site/llms.txt` | What a coding agent reads to decide if bloodvh fits. The build adds the install lines |
 | `site/preview/` | The video that links to the site show, and the icons: `site/preview/render.sh` redraws them |
 
 - Run `blood test` as you go, then `blood check && blood lint` once at the end.

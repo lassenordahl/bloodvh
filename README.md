@@ -5,9 +5,9 @@
 Fast raycasts, closest points and collision tests for triangle meshes, written in
 [Blood](https://blood-lang.org).
 
-Use it for mouse picking, collision, line of sight and measuring distances. It sorts your mesh into
-a tree of boxes, so a query can skip almost every triangle. That's a bounding volume hierarchy, or
-BVH.
+Use it for mouse picking, collision, line of sight, ray tracing and measuring distances. It sorts
+your mesh into a tree of boxes, so a query can skip almost every triangle. That's a bounding volume
+hierarchy, or BVH.
 
 The scene above is drawn by casting rays through bloodvh.
 **[Play with it in your browser](https://lassenordahl.github.io/bloodvh/)**, or read the
@@ -91,6 +91,20 @@ one to click on objects and bounce a ball off them.
 - A ray through a shared edge hits both triangles, so don't count hits to tell if a point is inside.
 - A triangle with a NaN or infinite corner is never found.
 - Ties go to the lowest triangle number, so the same question always gets the same answer.
+
+## Coding agents
+
+Paste this into your project's `AGENTS.md`, so that agents use bloodvh and look its API up:
+
+```text
+Use the bloodvh package for raycasts, picking, line of sight, closest points and overlap tests on
+triangle meshes. Don't write your own ray-triangle or point-triangle loop.
+List its API with `blood map --sig 'bloodvh.*'`, and read `blood show --docs bloodvh.Bvh.raycast`.
+Build one Bvh and reuse it for many queries.
+```
+
+Agents can also read [`llms.txt`](https://lassenordahl.github.io/bloodvh/llms.txt), or
+[all the docs as one Markdown file](https://lassenordahl.github.io/bloodvh/docs/index.md).
 
 ## Speed
 
