@@ -1,12 +1,17 @@
 # bloodvh
 
-A mesh BVH library written in [Blood](https://blood-lang.org), with fast raycasts, closest points
-and collision tests.
-Use it for mouse picking, collision, line of sight and measuring distances. It's a bounding
-volume hierarchy (BVH): a tree of boxes that lets a query skip almost every triangle.
+A mesh bounding volume hierarchy (BVH) library written in [Blood](https://blood-lang.org), with
+fast raycasts, closest points and collision tests.
+
+A BVH is a tree of boxes around a mesh's triangles. If a query misses a box, it skips everything
+inside, which is almost every triangle. Use it for mouse picking, collision, line of sight and
+measuring distances.
+
+[![Red blood cells in an artery, drawn by casting rays through bloodvh](site/preview/preview.png)](https://lassenordahl.github.io/bloodvh/)
 
 [Try it in the browser](https://lassenordahl.github.io/bloodvh/) ·
-[API reference](https://lassenordahl.github.io/bloodvh/docs/)
+[API reference](https://lassenordahl.github.io/bloodvh/docs/) ·
+[Changelog](CHANGELOG.md)
 
 ## Install
 
@@ -107,10 +112,11 @@ All three count the same hits. It's one mesh on one machine, so run `bench/run.s
 Tested with Blood 0.0.19. 0.1.x releases only add and fix; anything that breaks your code waits
 for 0.2.0. See the [changelog](https://github.com/lassenordahl/bloodvh/blob/main/CHANGELOG.md).
 
-MIT licensed.
+## License
+
+[MIT](https://github.com/lassenordahl/bloodvh/blob/main/LICENSE)
 
 ## Bilateral Vestibular Hypofunction
 
-The other BVH. It's when the balance organs in both inner ears work poorly, which makes it hard to
-stay steady and to see clearly while moving. bloodvh only helps with triangles. For this one, see a
-doctor.
+The other BVH! It's when the balance organs in both inner ears work poorly, which makes it hard to
+stay steady and to see clearly while moving. bloodvh only helps with triangles.
