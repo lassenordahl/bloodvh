@@ -1,6 +1,7 @@
 #!/bin/sh
 # Redraws the link preview and the icons in this folder. They're committed, so the site's build
 # doesn't need ffmpeg. Needs Blood, Clang with wasm-ld, Node, and ffmpeg (or FFMPEG=/path/to/it).
+# `render.sh post.mp4` also makes a square video for posting, next to the others. Don't commit it.
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
@@ -17,6 +18,11 @@ for name in artery cell scene; do
     -e 's/cell\.phase \* 3\.1 \+ time \* 0\.23/0.0/' "$file" > "$file.new"
   mv "$file.new" "$file"
 done
+# Every other red, for a stronger dither than the site's. It holds up better in a small video.
+draw=$work/site/viewer/draw.blood
+sed 's/\* 10\.0 + pattern)\.min(10\.0)\.to_u64()/* 5.0 + pattern).min(5.0).to_u64() * 2/' "$draw" > "$draw.new"
+if cmp -s "$draw" "$draw.new"; then echo "render: draw.blood picks its reds differently now" >&2; exit 1; fi
+mv "$draw.new" "$draw"
 (cd "$work" && blood build viewer.start --emit cdylib --target wasm32-unknown-unknown --release --opt=3 -o viewer.wasm)
-node site/preview/render.mjs "$work/viewer.wasm"
+node site/preview/render.mjs "$work/viewer.wasm" "$@"
 cd "$root" && ls -l site/preview
