@@ -9,6 +9,8 @@ cp -R site/ld.css site/site.css site/*.js site/fonts site/dist/assets/
 # These keep their names, because messages and bookmarks hold on to them.
 cp site/preview/*.png site/preview/preview.mp4 site/dist/
 rm site/dist/words.png
+# Proves to IndexNow that the site is ours. CI tells it when there's a new version.
+cp site/5b0c7f1e94d24a6c8e3f7a92d1b6480c.txt site/dist/
 blood run site.main
 # Name the folder after what's in it, so that browsers never mix files from two versions.
 version=$(cat site/dist/assets/*.* | cksum | cut -d' ' -f1)

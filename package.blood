@@ -1,4 +1,5 @@
-/// Fast raycasts and closest-point queries on triangle meshes.
+/// Fast raycasts, closest points and collision tests for triangle meshes, using a bounding volume
+/// hierarchy (BVH). For mouse picking, line of sight, physics, ray tracing and 3D games.
 Package {
     name: "bloodvh"
     version: "0.1.0"
