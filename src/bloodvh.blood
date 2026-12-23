@@ -81,8 +81,15 @@ pub fn Bvh.build(positions: [f32], indices: [u32]) -> Bvh fails { Error } {
     Bvh { nodes, tris: [source[id.to_u64()] for id in ids], ids }
 }
 
-/// Updates the tree after vertices move. Much cheaper than a rebuild, but queries slow down
-/// if the shape changes a lot; build again when that happens.
+/// Updates the tree after vertices move. Much cheaper than building it again.
+///
+/// ```blood
+/// // Every frame: move the vertices, then the tree.
+/// animate(mut positions, time)
+/// bvh.refit(positions, indices)?
+/// ```
+///
+/// Queries slow down if the shape changes a lot; build again when that happens.
 ///
 /// `indices` may point at different vertices, but the number of triangles must stay the same.
 /// If this fails, the tree is unchanged.
@@ -93,13 +100,18 @@ pub fn Bvh.refit(mut bvh: Bvh, positions: [f32], indices: [u32]) fails { Error }
     refit_nodes(mut bvh)
 }
 
-/// The nearest hit, or `.None`. If several are equally near, the lowest triangle number wins.
-/// A ray with a zero direction, or anything infinite or NaN in it, hits nothing.
+/// The nearest thing a ray hits, or `.None`.
 ///
 /// ```blood
 /// let ray = math.Ray.new(eye, target.sub(eye))
-/// if bvh.raycast(ray) is .Some(hit) { move_to(ray.at(hit.t)) }
+/// if bvh.raycast(ray) is .Some(hit) {
+///     place_marker(ray.at(hit.t), hit.normal)
+///     highlight(hit.triangle)
+/// }
 /// ```
+///
+/// If several hits are equally near, the lowest triangle number wins. A ray with a zero direction,
+/// or anything infinite or NaN in it, hits nothing.
 pub fn Bvh.raycast(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}) -> Option<Hit> {
     let best: Option<Met> = .None
     let lowest = std.u32.MAX
@@ -114,12 +126,13 @@ pub fn Bvh.raycast(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {})
     if best is .Some(met) { .Some(bvh.hit(met)) } else { .None }
 }
 
-/// Whether a ray hits anything. Quicker than `raycast`: it stops at the first hit it finds.
+/// Whether a ray hits anything. Quicker than `raycast`, because it stops at the first hit it finds.
 ///
 /// ```blood
-/// // Can `eye` see `target`? `t` is 1 at the target, so stop just short: it may be on the mesh.
+/// // `t` is 1 at the target, so stop just short of it.
 /// let ray = math.Ray.new(eye, target.sub(eye))
-/// let visible = !bvh.occluded(ray, bloodvh.RayOptions { max_t: 0.999 })
+/// let limits = bloodvh.RayOptions { max_t: 0.999 }
+/// let visible = !bvh.occluded(ray, limits)
 /// ```
 pub fn Bvh.occluded(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}) -> bool {
     let found = false
@@ -130,23 +143,30 @@ pub fn Bvh.occluded(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}
     found
 }
 
-/// Calls `f` with every hit, in no particular order. If `f` fails, the search stops there.
+/// Calls `f` with everything a ray hits, in no particular order.
 ///
 /// ```blood
 /// let crossings: u64 = 0
 /// bvh.for_each_hit(ray) { _ => crossings += 1 }
 /// let inside = crossings % 2 == 1   // for a closed mesh
 /// ```
+///
+/// If `f` fails, the search stops there.
 pub fn Bvh.for_each_hit(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}, f: Hit -> () fails E) fails E {
     bvh.each_meeting(ray, options) { met, mut _ => f(bvh.hit(met))? }
 }
 
 /// The point on the mesh nearest to `point`, or `.None` if nothing is within `max_distance`.
-/// Something at exactly `max_distance` counts. Ties go to the lowest triangle number.
 ///
 /// ```blood
-/// if bvh.closest_point(player, 0.5) is .Some(c) { push_away(c.point) }
+/// // Keep a ball from sinking into the mesh.
+/// if bvh.closest_point(ball, radius) is .Some(near) {
+///     let out = ball.sub(near.point).normalize_or_zero()
+///     ball = near.point.add(out.scale(radius))
+/// }
 /// ```
+///
+/// Something at exactly `max_distance` counts. Ties go to the lowest triangle number.
 pub fn Bvh.closest_point(bvh: Bvh, point: math.Vec3, max_distance: f32 = std.f32.INFINITY) -> Option<Closest> {
     if bvh.nodes.is_empty() || !point.is_finite() || !(max_distance >= 0.0) { return .None }
     let limit = max_distance.to_f64() * max_distance.to_f64()
@@ -184,16 +204,35 @@ pub fn Bvh.closest_point(bvh: Bvh, point: math.Vec3, max_distance: f32 = std.f32
     .Some(Closest { triangle: bvh.ids[slot], point: near.point, distance: near.distance_sq.sqrt().to_f32() })
 }
 
-/// The box around the whole mesh, as of the last build or refit. Empty for an empty mesh.
+/// The box around the whole mesh, as of the last build or refit.
+///
+/// ```blood
+/// // Stand back far enough to see the whole mesh.
+/// let box = bvh.bounds()
+/// let back = box.extents().length() * 1.5
+/// let eye = box.center().add(math.Vec3.Z.scale(back))
+/// ```
+///
+/// Empty for an empty mesh.
 pub fn Bvh.bounds(bvh: Bvh) -> math.Aabb {
     if bvh.nodes.is_empty() { math.Aabb.EMPTY } else { box_of(bvh.nodes[0]) }
 }
 
 /// How many triangles the mesh has.
+///
+/// ```blood
+/// let count = bvh.triangle_count()
+/// ```
 pub fn Bvh.triangle_count(bvh: Bvh) -> u64 { bvh.ids.len() }
 
-/// Calls `f` with the tree's boxes `depth` levels down, for drawing. Level 0 is `bounds()`;
-/// branches that end sooner give their last box.
+/// Calls `f` with the tree's boxes `depth` levels down, for drawing.
+///
+/// ```blood
+/// // Let a slider show the tree one level at a time.
+/// bvh.for_each_box(slider) { box => draw_outline(box) }
+/// ```
+///
+/// Level 0 is `bounds()`. Branches that end sooner give their last box.
 pub fn Bvh.for_each_box(bvh: Bvh, depth: u64, f: math.Aabb -> () fails E) fails E {
     if bvh.nodes.is_empty() { return }
     let level: Vec<u32> = [0]
@@ -213,6 +252,14 @@ pub fn Bvh.for_each_box(bvh: Bvh, depth: u64, f: math.Aabb -> () fails E) fails 
 }
 
 /// The ray under a point on screen, from a camera's inverse view-projection matrix.
+///
+/// ```blood
+/// // From pixels, with 0 at the top left.
+/// let x = mouse.x / width * 2.0 - 1.0
+/// let y = 1.0 - mouse.y / height * 2.0
+/// let ray = bloodvh.screen_ray(inverse, x, y)
+/// if bvh.raycast(ray) is .Some(hit) { select(hit.triangle) }
+/// ```
 ///
 /// `x` runs from -1 at the left to 1 at the right, and `y` from -1 at the bottom to 1 at the top.
 /// `t` is 0 on the near plane and 1 on the far plane. Expects depth from 0 (near) to 1 (far),

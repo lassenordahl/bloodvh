@@ -27,9 +27,12 @@ priv fn highlight(code: str) -> str {
 
 priv fn escape(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
 
-// One whole function from a file, by name.
+// One whole function from a file, by name, with the comment above it.
 priv fn function(source: str, name: str) -> str fails { Problem } {
     let start = source.find("pub fn $name(") catch { std.NotFound => fail Problem { what: "examples/shapes has no function called $name" } }
     let end = source.find_from("\n}\n", start) catch { std.NotFound => fail Problem { what: "$name never ends" } }
-    source[start..end + 2].clone()
+    // Comments follow a blank line.
+    let before = source[0..start].clone()
+    let first = before.split("\n\n")
+    source[start - first[first.len() - 1].len()..end + 2].clone()
 }

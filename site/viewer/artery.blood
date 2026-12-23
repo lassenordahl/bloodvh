@@ -24,8 +24,8 @@ priv struct Ring { at: math.Vec3, side: math.Vec3, up: math.Vec3, radius: f32 }
 /// `arteries` is 0, 1, or 2 for one that splits. Up to seven `cells` float around them.
 pub fn Artery.new(arteries: u64, cells: u64) -> Artery {
     let paths: Vec<Vec<math.Vec3>> = [
-        [math.Vec3.new(-7.4, -4.8, 0.8), math.Vec3.new(-3.0, -2.6, 0.0), math.Vec3.new(0.6, -0.6, -0.2), math.Vec3.new(7.6, 3.4, 0.8)],
-        [math.Vec3.new(-0.6, -0.9, 0.0), math.Vec3.new(-0.8, 1.4, 0.0), math.Vec3.new(-1.5, 3.6, -0.4), math.Vec3.new(-1.1, 7.4, -0.8)],
+        [math.Vec3.new(-6.0, -4.0, 0.2), math.Vec3.new(-3.0, -2.6, 0.0), math.Vec3.new(0.6, -0.6, -0.2), math.Vec3.new(6.2, 2.7, 0.2)],
+        [math.Vec3.new(-0.6, -0.9, 0.0), math.Vec3.new(-0.8, 1.4, 0.0), math.Vec3.new(-1.5, 3.6, -0.4), math.Vec3.new(-1.3, 5.4, -0.2)],
     ]
     let tubes: Vec<Tube> = [Tube { points: paths[i].clone() } for i in 0..std.num.min(arteries, 2)]
     let indices: Vec<u32> = []

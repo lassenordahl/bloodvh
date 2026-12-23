@@ -1,7 +1,7 @@
 /// Draws the mesh in red dots with a white outline, by casting a ray through each cell.
 namespace viewer
 
-priv const LIGHT: math.Vec3 = math.Vec3 { x: -0.52, y: 0.72, z: 0.46 }
+priv const LIGHT: math.Vec3 = math.Vec3 { x: -0.48, y: 0.38, z: 0.79 }
 
 // The order in which an 8 by 8 square of cells fills up as it gets brighter.
 priv const DITHER: [u8; 64] = [
@@ -40,18 +40,18 @@ priv fn trace(mut s: Scene) {
             let depth = std.f32.INFINITY
             if s.bvh.raycast(ray) is .Some(hit) {
                 let at = ray.at(hit.t)
-                depth = at.distance(ray.origin)
+                depth = at.distance(s.eye)
                 let n = if hit.side == bloodvh.Side.Front { hit.normal } else { hit.normal.neg() }
                 let facing = n.dot(LIGHT)
                 // Every other cell shares its left neighbor's shadow, which halves the shadow rays.
                 if (x + y) % 2 == 0 || x == 0 || (s.depth[y * wide + x - 1] - depth).abs() > 0.3 {
-                    lit = facing > 0.0 && !s.bvh.occluded(math.Ray.new(at.add(n.scale(s.distance * 0.0005)), LIGHT))
+                    lit = facing > 0.0 && !s.bvh.occluded(math.Ray.new(at.add(n.scale(0.007)), LIGHT))
                 }
                 light = 0.1 + if lit { facing.max(0.0) * 0.75 } else { 0.0 }
             }
             s.light[y * wide + x] = light
             s.depth[y * wide + x] = depth
-            s.rim[y * wide + x] = if ball is .Some(b) { rim(b, ray, depth) } else { 0.0 }
+            s.rim[y * wide + x] = if ball is .Some(b) { rim(b, s.eye, ray.dir.normalize_or_zero(), depth) } else { 0.0 }
         }
     }
 }
@@ -67,10 +67,9 @@ priv fn shown_ball(s: Scene) -> Option<Ball> {
 }
 
 // A glass ball: solid at its edge and clear in the middle.
-priv fn rim(ball: Ball, ray: math.Ray, depth: f32) -> f32 {
+priv fn rim(ball: Ball, eye: math.Vec3, ahead: math.Vec3, depth: f32) -> f32 {
     if ball.radius < 0.02 { return 0.0 }
-    let ahead = ray.dir.normalize_or_zero()
-    let to = ball.middle.sub(ray.origin)
+    let to = ball.middle.sub(eye)
     let along = to.dot(ahead)
     let off = (to.dot(to) - along * along).max(0.0) / (ball.radius * ball.radius)
     if off >= 1.0 || along - ball.radius * std.f32.sqrt(1.0 - off) > depth { return 0.0 }
@@ -81,7 +80,7 @@ priv fn rim(ball: Ball, ray: math.Ray, depth: f32) -> f32 {
 priv fn is_outline(s: Scene, x: u64, y: u64) -> bool {
     let wide = columns(s)
     let at = y * wide + x
-    let near = s.depth[at] - s.distance * 0.025
+    let near = s.depth[at] - 0.35
     if x > 0 && s.depth[at - 1] < near { return true }
     if x + 1 < wide && s.depth[at + 1] < near { return true }
     if y > 0 && s.depth[at - wide] < near { return true }
@@ -101,6 +100,7 @@ priv fn fill(s: Scene, mut out: [u8], x: u64, y: u64, red: u8, green: u8, blue: 
 }
 
 priv fn draw_steps(s: Scene, mut out: [u8]) {
+    draw_box(s, mut out, s.room, 1.0, 2)
     let ray = shown_ray(s)
     let end = if s.bvh.raycast(ray) is .Some(hit) { hit.t } else { 2.0 }
     let ball = shown_ball(s) ?? Ball { middle: math.Vec3.ZERO, radius: 0.0 }
@@ -112,7 +112,7 @@ priv fn draw_steps(s: Scene, mut out: [u8]) {
                 .Closest => ball.middle.clamp(box.min, box.max).distance(ball.middle) <= ball.radius
                 _ => true
             }
-            draw_box(s, mut out, box, if searched { 0.85 } else { 0.22 })
+            draw_box(s, mut out, box, if searched { 0.85 } else { 0.22 }, 1)
         }
     }
     if s.show == Show.Ray || s.show == Show.All {
@@ -121,6 +121,41 @@ priv fn draw_steps(s: Scene, mut out: [u8]) {
         draw_dot(s, mut out, ray.at(end), 9)
     }
     if s.show == Show.Closest || s.show == Show.All { draw_closest(s, mut out) }
+    if s.show == Show.Sight { draw_sight(s, mut out) }
+    if s.show == Show.Hits { draw_hits(s, mut out) }
+    if s.show == Show.Pick { draw_picked(s, mut out) }
+}
+
+// A line between two points, faint past whatever blocks it.
+priv fn draw_sight(s: Scene, mut out: [u8]) {
+    let ray = sight(s)
+    let seen = if s.bvh.raycast(ray, bloodvh.RayOptions { max_t: 1.0 }) is .Some(hit) { hit.t } else { 1.0 }
+    line(s, mut out, ray.origin, ray.at(seen), 1.0, 2)
+    if seen < 1.0 { line(s, mut out, ray.at(seen), ray.at(1.0), 0.3, 1) }
+    draw_dot(s, mut out, ray.origin, 9)
+    draw_dot(s, mut out, ray.at(1.0), if seen < 1.0 { 5 } else { 13 })
+}
+
+priv fn draw_hits(s: Scene, mut out: [u8]) {
+    let ray = across(s)
+    line(s, mut out, ray.origin, ray.at(1.0), 0.8, 1)
+    s.bvh.for_each_hit(ray, bloodvh.RayOptions { max_t: 1.0 }) { hit => draw_dot(s, mut out, ray.at(hit.t), 9) }
+}
+
+// The triangle under the pointer, and which way it faces.
+priv fn draw_picked(s: Scene, mut out: [u8]) {
+    let ray = picked(s)
+    let .Some(hit) = s.bvh.raycast(ray) else { return }
+    let corners: [math.Vec3; 3] = [corner(s, hit.triangle, 0), corner(s, hit.triangle, 1), corner(s, hit.triangle, 2)]
+    for i in 0..3 { line(s, mut out, corners[i], corners[(i + 1) % 3], 1.0, 2) }
+    let at = ray.at(hit.t)
+    line(s, mut out, at, at.add(hit.normal.scale(1.6)), 1.0, 2)
+    draw_dot(s, mut out, at, 9)
+}
+
+priv fn corner(s: Scene, triangle: u32, which: u64) -> math.Vec3 {
+    let at = s.artery.indices[triangle.to_u64() * 3 + which].to_u64() * 3
+    math.Vec3.new(s.positions[at], s.positions[at + 1], s.positions[at + 2])
 }
 
 // The point, and once the ball touches the mesh, where.
@@ -134,11 +169,11 @@ priv fn draw_closest(s: Scene, mut out: [u8]) {
     }
 }
 
-priv fn draw_box(s: Scene, mut out: [u8], box: math.Aabb, strength: f32) {
+priv fn draw_box(s: Scene, mut out: [u8], box: math.Aabb, strength: f32, thick: u64) {
     // Corners are numbered by which of x, y and z are at their far end.
     for from in 0..8 {
         for axis in [1u64, 2, 4] {
-            if from & axis == 0 { line(s, mut out, box_corner(box, from), box_corner(box, from | axis), strength, 1) }
+            if from & axis == 0 { line(s, mut out, box_corner(box, from), box_corner(box, from | axis), strength, thick) }
         }
     }
 }
@@ -157,15 +192,22 @@ priv fn draw_dot(s: Scene, mut out: [u8], at: math.Vec3, wide: u64) {
     for y in 0..wide { for x in 0..wide { blend(s, mut out, p.x + x.to_f32() - half, p.y + y.to_f32() - half, 1.0) } }
 }
 
-// The camera never gets close enough for a line to pass behind it.
+// The camera never gets close enough for a line to pass behind it. Whatever is behind the mesh
+// is faint.
 priv fn line(s: Scene, mut out: [u8], from: math.Vec3, to: math.Vec3, strength: f32, thick: u64) {
     let a = on_screen(s, from)
     let b = on_screen(s, to)
     let steps = (b.x - a.x).abs().max((b.y - a.y).abs()).max(1.0).min(4000.0)
     for i in 0..=steps.to_u64() {
         let p = a.lerp(b, i.to_f32() / steps)
-        for y in 0..thick { for x in 0..thick { blend(s, mut out, p.x + x.to_f32(), p.y + y.to_f32(), strength) } }
+        let shown = if is_hidden(s, p) { strength * 0.25 } else { strength }
+        for y in 0..thick { for x in 0..thick { blend(s, mut out, p.x + x.to_f32(), p.y + y.to_f32(), shown) } }
     }
+}
+
+priv fn is_hidden(s: Scene, p: math.Vec3) -> bool {
+    if !(p.x >= 0.0 && p.y >= 0.0 && p.x < s.width.to_f32() && p.y < s.height.to_f32()) { return true }
+    s.depth[p.y.to_u64() / s.cell * columns(s) + p.x.to_u64() / s.cell] < 1.0 / p.z - 0.08
 }
 
 priv fn blend(s: Scene, mut out: [u8], x: f32, y: f32, strength: f32) {
@@ -177,7 +219,8 @@ priv fn blend(s: Scene, mut out: [u8], x: f32, y: f32, strength: f32) {
     }
 }
 
+// In pixels. `z` is one over the distance from the camera, which stays even along a line.
 priv fn on_screen(s: Scene, p: math.Vec3) -> math.Vec3 {
     let q = s.view.mul_vec4(p.extend(1.0))
-    math.Vec3.new((q.x / q.w + 1.0) * 0.5 * s.width.to_f32(), (1.0 - q.y / q.w) * 0.5 * s.height.to_f32(), 0.0)
+    math.Vec3.new((q.x / q.w + 1.0) * 0.5 * s.width.to_f32(), (1.0 - q.y / q.w) * 0.5 * s.height.to_f32(), 1.0 / p.distance(s.eye))
 }

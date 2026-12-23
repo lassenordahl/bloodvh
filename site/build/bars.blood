@@ -4,7 +4,7 @@ namespace site
 @derive(std.Json)
 priv struct Run { library: str, what: str, ms: f64, check: f64 }
 
-// One bar per library. The slowest is full width, and the others are to scale.
+// One bar per library. `total` adds up what the front page shows, which leaves out refitting. The slowest is full width, and the others are to scale.
 priv fn bars(results: str, what: str) -> str fails { Problem } {
     let names = ["bloodvh", "parry3d", "three-mesh-bvh"]
     let times: Vec<f64> = [0.0f64, 0.0, 0.0]
@@ -12,7 +12,7 @@ priv fn bars(results: str, what: str) -> str fails { Problem } {
         if line.is_empty() { continue }
         let run = std.json.decode<Run>(line) catch { std.json.Bad { .. } => fail Problem { what: "bench/results.jsonl has a bad line: $line" } }
         for i in 0..names.len() {
-            if run.library == names[i] && (what == "total" || run.what == what) { times[i] += run.ms }
+            if run.library == names[i] && (run.what == what || (what == "total" && run.what != "refit")) { times[i] += run.ms }
         }
     }
     let slowest: f64 = 0.0

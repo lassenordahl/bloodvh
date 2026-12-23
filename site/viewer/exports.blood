@@ -21,7 +21,17 @@ pub fn orbit(view: u64, turn: f32, tilt: f32) {
     std.hot.with_box_mut<Scene, ()>(view) { mut s => s.orbit(turn, tilt) }
 }
 
-/// Picks what to show: 0 boxes, 1 a ray, 2 the closest point, 3 refitting, 4 all of it.
+/// Sends the camera to look straight down if `top` is 1, or diagonally if 0. `now` skips the trip.
+@export("view_from")
+pub fn look_from(view: u64, top: u32, now: u32) {
+    std.hot.with_box_mut<Scene, ()>(view) { mut s =>
+        s.look_from(top == 1)
+        if now == 1 { s.arrive() }
+    }
+}
+
+/// Picks what to show: 0 boxes, 1 a ray, 2 the closest point, 3 refitting, 4 all of it,
+/// 5 line of sight, 6 every hit along a ray, 7 the triangle under the pointer.
 @export("view_show")
 pub fn show(view: u64, what: u32) {
     std.hot.with_box_mut<Scene, ()>(view) { mut s =>
@@ -30,6 +40,9 @@ pub fn show(view: u64, what: u32) {
             2 => .Closest
             3 => .Refit
             4 => .All
+            5 => .Sight
+            6 => .Hits
+            7 => .Pick
             _ => .Boxes
         }
     }

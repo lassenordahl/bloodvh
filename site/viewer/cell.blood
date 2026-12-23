@@ -11,7 +11,7 @@ priv struct Cell { at: math.Vec3, radius: f32, phase: f32 }
 
 // Alone, cells are big and in the middle. Next to arteries, they fill the gaps.
 priv fn place_cells(arteries: u64, count: u64) -> Vec<Cell> {
-    if arteries == 0 && count == 1 { return [Cell { at: math.Vec3.ZERO, radius: 3.0, phase: 0.6 }] }
+    if arteries == 0 && count == 1 { return [Cell { at: math.Vec3.ZERO, radius: 2.1, phase: 0.6 }] }
     let spots: Vec<Cell> = if arteries == 0 {
         [
             Cell { at: math.Vec3.new(-2.9, 0.9, 0.0), radius: 1.6, phase: 0.6 },

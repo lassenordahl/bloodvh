@@ -17,7 +17,7 @@ The name is always lowercase: bloodvh. The type is `Bvh`.
 - After changing `tree.blood` or `geometry.blood`, also run
   `blood test src/random_tests.blood --seeds 400`.
 - Every public item has a `///` comment with its units, its edge cases and a short example. The
-  website's API page is made from them.
+  website's docs are made from them, with a picture for each function from `site/build/docs.blood`.
 - A test has to be able to catch a real bug: break the code on purpose and watch it fail.
 - Queries must not allocate, and must not be able to fail.
 - 0.1.x only adds and fixes. A breaking change means 0.2.0.
