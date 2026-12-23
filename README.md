@@ -129,10 +129,11 @@ A KB is 1,000 bytes. Run `bench/size/run.sh` to measure it again.
 Tested with Blood 0.0.19. 0.1.x releases only add and fix; anything that breaks your code waits
 for 0.2.0. See the [changelog](https://github.com/lassenordahl/bloodvh/blob/main/CHANGELOG.md).
 
-MIT licensed.
+## License
 
-## Bilateral Vestibular Hypofunction
+[MIT](https://github.com/lassenordahl/bloodvh/blob/main/LICENSE)
 
-The other BVH. It's when the balance organs in both inner ears work poorly, which makes it hard to
-stay steady and to see clearly while moving. bloodvh only helps with triangles. For this one, see a
-doctor.
+## [Bilateral Vestibular Hypofunction](https://en.wikipedia.org/wiki/Bilateral_vestibular_hypofunction)
+
+The other BVH! It's when the balance organs in both inner ears work poorly, which makes it hard to
+stay steady and to see clearly while moving. bloodvh only helps with triangles.

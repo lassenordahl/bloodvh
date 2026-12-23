@@ -1,5 +1,4 @@
-// Draws preview.mp4, its first frame as preview.png, a close-up as card.png, link.png with the words
-// on it, and the icons. Given a second path, also writes link.png as a video there, for posting.
+// Draws preview.mp4, a close-up as card.png, link.png with the words on it, and the icons. Given a second path, also writes link.png as a video there, for posting.
 // render.sh runs this.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -24,10 +23,9 @@ blood.__wasm_call_ctors?.();
 // never splits one. The first crop is just outside the room, and the card's is well inside it.
 const preview = scene({ width: 1200, height: 1000, dot: 4, crop: { x: 60, y: 44, width: 1080, height: 912 } });
 await film("preview.mp4", preview, 25);
-writeFileSync("preview.png", png(preview.width, preview.height, preview.frame(0)));
 const card = scene({ width: 1740, height: 1450, dot: 5, crop: { x: 270, y: 330, width: 1200, height: 630 } });
 writeFileSync("card.png", png(card.width, card.height, card.frame(0)));
-// What a link on X shows: the scene off to the right, and words.png on the left.
+// What a link shows where the video doesn't play: the scene off to the right, and words.png on the left.
 const link = scene({ start: 13.97, width: 1080, height: 900, dot: 4, crop: { x: -396, y: 120, width: 1200, height: 630 } });
 await encode("link.png", link, 1, "words.png", ["-pix_fmt", "rgb24", "-update", "1"]);
 if (process.argv[3]) await film(process.argv[3], link, 14, "words.png");
