@@ -1,33 +1,44 @@
-/// The artery, its tree, the camera, and what is being shown.
+/// The artery, its tree, the camera in the room with it, and where the picture is seen from.
 namespace viewer
 
 /// Which part of bloodvh the picture is about.
 @derive(Eq, Copy)
 pub enum Show { Boxes, Ray, Closest, Refit, All, Sight, Hits, Pick }
 
-// How much the camera sees from top to bottom, in radians.
-priv const LENS: f32 = 0.5
-// Where the camera starts, and looking straight down: turn, then tilt.
+/// Where the picture is seen from: outside the room, or through the camera in it.
+@derive(Eq, Copy)
+pub enum From { Diagonal, TopDown, Camera }
+
+// How far up the picture's edge is, one step ahead, from outside.
+priv const LENS: f32 = 0.2553419
+// Where the outside views are: around the room, then up from its floor.
 priv const DIAGONAL: math.Vec2 = math.Vec2 { x: -0.5, y: 0.75 }
 priv const TOP_DOWN: math.Vec2 = math.Vec2 { x: 0.0, y: 1.5707964 }
 
 pub struct Scene {
     priv artery: Artery
     priv positions: Vec<math.Vec3>
+    // Which way the surface faces at each vertex, which hides the flat triangles.
+    priv normals: Vec<math.Vec3>
     priv bvh: bloodvh.Bvh
     pub show: Show = .Boxes
     // How many levels of the tree's boxes to split into. 0 draws none, and 1 the box around it all.
     pub boxes: u64 = 3
     priv time: f32 = 0.0
 
-    // The box the scene sits in. The camera stays far enough away to see all of it.
+    // The box the scene sits in. The outside views show all of it.
     priv room: math.Aabb
     priv eye: math.Vec3 = math.Vec3.ZERO
-    // Around the scene, and up from its floor. The artery lies flat, so z is up.
+    // Around the room, and up from its floor. The artery lies flat, so z is up.
     priv turn: f32
     priv tilt: f32
-    // Where the camera is on its way to.
+    // Where the outside view is on its way to.
     priv goal: Option<math.Vec2> = .None
+    // From 0, outside, to 1, looking through the camera in the room.
+    priv inside: f32 = 0.0
+    priv go_inside: bool = false
+    // How far the camera has been turned right and up.
+    priv look: math.Vec2 = math.Vec2.ZERO
     priv view: math.Mat4 = math.Mat4.IDENTITY
     priv inverse: math.Mat4 = math.Mat4.IDENTITY
     // Where the pointer is, if it's over the picture. It aims the ray.
@@ -52,7 +63,8 @@ pub fn Scene.new(arteries: u64, cells: u64) -> Scene fails { bloodvh.Error } {
     let bvh = bloodvh.Bvh.build(positions, artery.indices)?
     // Cells alone get a smaller room.
     let room = if arteries == 0 { math.Aabb.new(math.Vec3.new(-4.9, -3.2, -2.3), math.Vec3.new(4.9, 3.2, 2.3)) } else { ROOM }
-    Scene { artery, positions, bvh, room, turn: DIAGONAL.x, tilt: DIAGONAL.y }
+    let normals = normals_of(positions, artery.indices)
+    Scene { artery, positions, normals, bvh, room, turn: DIAGONAL.x, tilt: DIAGONAL.y }
 }
 
 pub fn Scene.resize(mut s: Scene, width: u64, height: u64, cell: u64) {
@@ -70,79 +82,163 @@ priv fn columns(s: Scene) -> u64 { (s.width + s.cell - 1) / s.cell }
 
 priv fn rows(s: Scene) -> u64 { (s.height + s.cell - 1) / s.cell }
 
+/// Turns the room, or the camera when looking through it.
 pub fn Scene.orbit(mut s: Scene, turn: f32, tilt: f32) {
-    if turn != 0.0 || tilt != 0.0 { s.goal = .None }
-    s.turn += turn
-    s.tilt = (s.tilt + tilt).max(0.05).min(TOP_DOWN.y)
+    if s.go_inside {
+        s.look = math.Vec2.new(s.look.x + turn, (s.look.y + tilt).max(-0.8).min(0.8))
+    } else {
+        if turn != 0.0 || tilt != 0.0 { s.goal = .None }
+        s.turn += turn
+        s.tilt = (s.tilt + tilt).max(0.05).min(TOP_DOWN.y)
+    }
     s.aim()
 }
 
-/// Sends the camera to look straight down, or diagonally.
-pub fn Scene.look_from(mut s: Scene, top: bool) {
+/// Starts moving to another view.
+pub fn Scene.look_from(mut s: Scene, from: From) {
+    s.go_inside = from == From.Camera
+    if s.go_inside {
+        s.look = math.Vec2.ZERO
+        return
+    }
     // Take the short way around.
     s.turn -= std.f32.TAU * std.f32.floor(s.turn / std.f32.TAU + 0.5)
-    s.goal = .Some(if top { TOP_DOWN } else { DIAGONAL })
+    s.goal = .Some(if from == From.TopDown { TOP_DOWN } else { DIAGONAL })
 }
 
-/// Moves the camera to its goal at once.
+/// Finishes moving to the other view at once.
 pub fn Scene.arrive(mut s: Scene) {
     if s.goal is .Some(goal) {
         s.turn = goal.x
         s.tilt = goal.y
         s.goal = .None
-        s.aim()
     }
+    s.inside = if s.go_inside { 1.0 } else { 0.0 }
+    s.aim()
 }
 
-// Points the camera at the middle of the room, from just far enough away to see all of it.
-priv fn Scene.aim(mut s: Scene) {
+// Somewhere to look from. `lens` is how far up the picture's edge is, one step ahead.
+@derive(Copy)
+priv struct Pose { eye: math.Vec3, ahead: math.Vec3, up: math.Vec3, lens: f32 }
+
+priv fn aspect(s: Scene) -> f32 { s.width.to_f32() / s.height.to_f32() }
+
+// The camera in the room. It circles near the ceiling, or looks along the ray being shown.
+priv fn camera(s: Scene) -> Pose {
+    let path = match s.show {
+        .Sight => sight(s)
+        .Hits => across(s)
+        _ => circling(s)
+    }
+    let level = path.dir.normalize_or_zero()
+    let right = level.cross(math.Vec3.Z).normalize_or_zero()
+    let (turned, facing) = std.f32.sin_cos(s.look.x)
+    let (raised, flat) = std.f32.sin_cos(s.look.y)
+    let ahead = level.scale(facing * flat).add(right.scale(turned * flat)).add(right.cross(level).scale(raised)).normalize_or_zero()
+    let up = ahead.cross(math.Vec3.Z).normalize_or_zero().cross(ahead)
+    Pose { eye: path.origin, ahead, up, lens: 0.75 / std.f32.sqrt(aspect(s)) }
+}
+
+priv fn circling(s: Scene) -> math.Ray {
+    let (sin, cos) = std.f32.sin_cos(s.time * 0.2 + 5.2)
+    let half = s.room.extents().scale(0.5)
+    let from = s.room.center().add(math.Vec3.new(cos * half.x * 0.92, sin * half.y * 0.92, half.z * 0.8))
+    math.Ray.new(from, s.room.center().sub(from))
+}
+
+// Outside the room, looking at its middle from just far enough away to see all of it.
+priv fn outside(s: Scene) -> Pose {
     let (high, flat) = std.f32.sin_cos(s.tilt)
     // Sway a little, except when looking straight down.
     let (sin, cos) = std.f32.sin_cos(s.turn + 0.12 * flat * std.f32.sin(s.time * 0.25))
     let back = math.Vec3.new(sin * flat, 0.0 - cos * flat, high)
     let up = math.Vec3.new(0.0 - sin * high, cos * high, flat)
     let right = up.cross(back)
-    let aspect = s.width.to_f32() / s.height.to_f32()
     let middle = s.room.center()
-    let slope = std.f32.sin(LENS / 2.0) / std.f32.cos(LENS / 2.0)
     let distance: f32 = 1.0
     for i in 0..8 {
         let corner = box_corner(s.room, i).sub(middle)
-        let wide = corner.dot(right).abs() / aspect
-        distance = distance.max(corner.dot(back) + wide.max(corner.dot(up).abs()) / slope)
+        let wide = corner.dot(right).abs() / aspect(s)
+        distance = distance.max(corner.dot(back) + wide.max(corner.dot(up).abs()) / LENS)
     }
-    s.eye = middle.add(back.scale(distance))
-    let camera = math.Mat4.look_at_rh(s.eye, middle, up)
-    s.view = math.Mat4.perspective_rh_zo(LENS, aspect, distance * 0.1, distance * 3.0).mul(camera)
+    Pose { eye: middle.add(back.scale(distance)), ahead: back.neg(), up, lens: LENS }
+}
+
+priv fn view_of(s: Scene, pose: Pose, near: f32) -> math.Mat4 {
+    let angle = 2.0 * std.f32.atan2(pose.lens, 1.0)
+    let look = math.Mat4.look_at_rh(pose.eye, pose.eye.add(pose.ahead), pose.up)
+    math.Mat4.perspective_rh_zo(angle, aspect(s), near, near * 200.0).mul(look)
+}
+
+// Works out the picture's view, which may be on its way between outside and the camera.
+priv fn Scene.aim(mut s: Scene) {
+    let far = outside(s)
     // Center what the room covers on the picture, and leave the same margin around it every time.
-    let low = math.Vec2.new(1.0, 1.0)
-    let top = math.Vec2.new(-1.0, -1.0)
+    let whole = view_of(s, far, 1.0)
+    let low = math.Vec2.new(1.0e6, 1.0e6)
+    let top = math.Vec2.new(-1.0e6, -1.0e6)
     for i in 0..8 {
-        let q = s.view.mul_vec4(box_corner(s.room, i).extend(1.0))
+        let q = whole.mul_vec4(box_corner(s.room, i).extend(1.0))
         low = math.Vec2.new(low.x.min(q.x / q.w), low.y.min(q.y / q.w))
         top = math.Vec2.new(top.x.max(q.x / q.w), top.y.max(q.y / q.w))
     }
-    let zoom = (1.84 / (top.x - low.x)).min(1.68 / (top.y - low.y))
+    let part = smooth(s.inside)
+    let fit = (1.84 / (top.x - low.x)).min((2.0 - 4.0 * LABELS / s.height.to_f32()).min(1.68) / (top.y - low.y))
+    let zoom = mix(fit, 1.0, part)
+    let aside = low.add(top).scale(-0.5 * fit * (1.0 - part))
+    let near = camera(s)
+    let pose = Pose {
+        eye: far.eye.lerp(near.eye, part)
+        ahead: far.ahead.lerp(near.ahead, part).normalize_or_zero()
+        up: far.up.lerp(near.up, part).normalize_or_zero()
+        lens: mix(far.lens, near.lens, part)
+    }
+    s.eye = pose.eye
     s.view = math.Mat4.from_cols(
         math.Vec4.new(zoom, 0.0, 0.0, 0.0),
         math.Vec4.new(0.0, zoom, 0.0, 0.0),
         math.Vec4.new(0.0, 0.0, 1.0, 0.0),
-        math.Vec4.new((low.x + top.x) * -0.5 * zoom, (low.y + top.y) * -0.5 * zoom, 0.0, 1.0),
-    ).mul(s.view)
+        math.Vec4.new(aside.x, aside.y, 0.0, 1.0),
+    ).mul(view_of(s, pose, mix(1.0, NEAR, part)))
     s.inverse = s.view.try_inverse() ?? math.Mat4.IDENTITY
 }
 
-/// Moves the artery to where it is at `time`, and refits its tree. The camera moves along.
+// The height of the buttons over the picture. The room keeps clear of them, and as far from the
+// bottom.
+priv const LABELS: f32 = 40.0
+
+// How close to the camera things can be seen.
+priv const NEAR: f32 = 0.08
+
+priv fn mix(from: f32, to: f32, part: f32) -> f32 { from + (to - from) * part }
+
+/// Moves the artery to where it is at `time`, and refits its tree. The view moves along.
 pub fn Scene.move_to(mut s: Scene, time: f32) fails { bloodvh.Error } {
     s.time = time
     s.positions = s.artery.positions(time)
     s.bvh.refit(s.positions, s.artery.indices)?
+    s.normals = normals_of(s.positions, s.artery.indices)
     if s.goal is .Some(goal) {
         s.turn += (goal.x - s.turn) * 0.16
         s.tilt += (goal.y - s.tilt) * 0.16
-        if (goal.x - s.turn).abs() + (goal.y - s.tilt).abs() < 0.002 { s.arrive() }
+        if (goal.x - s.turn).abs() + (goal.y - s.tilt).abs() < 0.002 { s.goal = .None }
     }
+    s.inside = (s.inside + if s.go_inside { 0.03 } else { -0.03 }).max(0.0).min(1.0)
     s.aim()
+}
+
+// Each vertex faces the average way its triangles do, with big triangles counting for more.
+priv fn normals_of(positions: Vec<math.Vec3>, indices: Vec<u32>) -> Vec<math.Vec3> {
+    let sums = [math.Vec3.ZERO for _ in 0..positions.len()]
+    for i in 0..indices.len() / 3 {
+        let a = positions[indices[i * 3].to_u64()]
+        let facing = positions[indices[i * 3 + 1].to_u64()].sub(a).cross(positions[indices[i * 3 + 2].to_u64()].sub(a))
+        for j in 0..3 {
+            let at = indices[i * 3 + j].to_u64()
+            sums[at] = sums[at].add(facing)
+        }
+    }
+    [sum.normalize_or_zero() for sum in sums]
 }
 
 pub fn Scene.box_count(s: Scene) -> u64 {
@@ -170,7 +266,7 @@ priv fn asked(s: Scene) -> Ask {
         let ray = bloodvh.screen_ray(s.inverse, p.x, p.y)
         let ahead = ray.dir.normalize_or_zero()
         let far = (ray.origin.z - 1.0) / (0.0 - ahead.z).max(0.05)
-        if s.bvh.raycast(math.Ray.new(ray.origin, ahead)) is .Some(hit) { far = far.min(hit.t - 0.9) }
+        if s.bvh.raycast(math.Ray.new(ray.origin, ahead)) is .Some(hit) { far = far.min(hit.t - 0.9).max(0.4) }
         return Ask { point: ray.origin.add(ahead.scale(far)).clamp(s.room.min, s.room.max), grown: 1.0 }
     }
     let turn = s.time / ASK_SECONDS
@@ -182,19 +278,25 @@ priv fn asked(s: Scene) -> Ask {
     Ask { point: from.lerp(ASKED[(which + 1) % ASKED.len()], move_on), grown: smooth(part / 0.35) * (1.0 - smooth((part - 0.78) / 0.08)) }
 }
 
-// From a point that circles the room near its top, down to the other side or to what the pointer
-// is on.
+// From the camera to what the pointer is on, or through a spot that wanders over its picture.
 priv fn shown_ray(s: Scene) -> math.Ray {
-    let (sin, cos) = std.f32.sin_cos(s.time * 0.3 + 3.6)
-    let middle = s.room.center()
-    let half = s.room.extents().scale(0.5)
-    let from = middle.add(math.Vec3.new(cos * half.x * 0.92, sin * half.y * 0.92, half.z * 0.75))
-    let target = middle.add(math.Vec3.new(cos * half.x * -0.8, sin * half.y * -0.8, half.z * -0.9))
+    let from = camera(s)
     if s.pointer is .Some(p) {
         let ray = bloodvh.screen_ray(s.inverse, p.x, p.y)
-        if s.bvh.raycast(ray) is .Some(hit) { target = ray.at(hit.t) }
+        if s.go_inside { return math.Ray.new(from.eye, ray.dir.normalize_or_zero()) }
+        if s.bvh.raycast(ray) is .Some(hit) { return math.Ray.new(from.eye, ray.at(hit.t).sub(from.eye).normalize_or_zero()) }
     }
-    math.Ray.new(from, target.sub(from))
+    let across = 0.6 * std.f32.sin(s.time * 0.7) * from.lens * aspect(s)
+    let above = 0.45 * std.f32.sin(s.time * 1.4) * from.lens
+    math.Ray.new(from.eye, from.ahead.add(from.ahead.cross(from.up).scale(across)).add(from.up.scale(above)).normalize_or_zero())
+}
+
+// How far a ray from inside the room gets before it meets a wall.
+priv fn to_wall(s: Scene, ray: math.Ray) -> f32 {
+    let x = (if ray.dir.x > 0.0 { s.room.max.x } else { s.room.min.x } - ray.origin.x) / ray.dir.x
+    let y = (if ray.dir.y > 0.0 { s.room.max.y } else { s.room.min.y } - ray.origin.y) / ray.dir.y
+    let z = (if ray.dir.z > 0.0 { s.room.max.z } else { s.room.min.z } - ray.origin.z) / ray.dir.z
+    x.min(y).min(z)
 }
 
 // 0 below 0, 1 above 1, and an even curve between them.
@@ -219,5 +321,6 @@ priv fn across(s: Scene) -> math.Ray {
 priv fn picked(s: Scene) -> math.Ray {
     if s.pointer is .Some(p) { return bloodvh.screen_ray(s.inverse, p.x, p.y) }
     let along = 4.0 * std.f32.sin(s.time * 0.4)
-    math.Ray.new(s.eye, math.Vec3.new(along, along * 0.55 - 0.3, 0.5).sub(s.eye))
+    let from = camera(s).eye
+    math.Ray.new(from, math.Vec3.new(along, along * 0.55 - 0.3, 0.5).sub(from))
 }

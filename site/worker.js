@@ -20,7 +20,7 @@ onmessage = async ({ data }) => {
   scene.stale = true;
   if (data.size) resize(blood, scene, ...data.size);
   if (data.orbit) blood.view_orbit(scene.view, ...data.orbit);
-  if ("top" in data) blood.view_from(scene.view, data.top ? 1 : 0, scene.still ? 1 : 0);
+  if ("from" in data) blood.view_from(scene.view, data.from, scene.still ? 1 : 0);
   if (data.point) blood.view_point(scene.view, ...data.point);
   if ("show" in data) blood.view_show(scene.view, data.show);
   if ("boxes" in data) postMessage({ boxes: blood.view_boxes(scene.view, data.boxes) });

@@ -19,22 +19,30 @@ for (const canvas of canvases) {
   sizes.observe(canvas);
   seen.observe(canvas);
 
-  // Buttons that switch between looking diagonally and straight down.
+  // Where to look from. The first two are outside the room, and the last is the camera in it.
+  const names = ["Diagonal", "Top down", "Camera"];
+  let from = names[0];
   const views = document.createElement("div");
   views.className = "views";
-  for (const name of ["Camera", "Top down"]) {
+  for (const name of names) {
     const button = document.createElement("button");
     button.textContent = name;
     button.addEventListener("click", () => {
       press(name);
-      send(canvas, { top: name === "Top down" });
+      send(canvas, { from: names.indexOf(name) });
     });
     views.append(button);
   }
   const press = (name) => {
+    from = name;
     for (const button of views.children) button.setAttribute("aria-pressed", button.textContent === name);
   };
-  press("Camera");
+  // Turning the top-down view tips it over.
+  const turn = (orbit) => {
+    if (from === "Top down") press("Diagonal");
+    send(canvas, { orbit });
+  };
+  press(from);
   canvas.after(views);
 
   let held;
@@ -46,8 +54,7 @@ for (const canvas of canvases) {
     const box = canvas.getBoundingClientRect();
     send(canvas, { point: [((event.clientX - box.left) / box.width) * 2 - 1, 1 - ((event.clientY - box.top) / box.height) * 2] });
     if (!held) return;
-    press("Camera");
-    send(canvas, { orbit: [(held[0] - event.clientX) * 0.008, (event.clientY - held[1]) * 0.008] });
+    turn([(held[0] - event.clientX) * 0.008, (event.clientY - held[1]) * 0.008]);
     held = [event.clientX, event.clientY];
   });
   for (const end of ["pointerup", "pointercancel"]) canvas.addEventListener(end, () => (held = undefined));
@@ -56,8 +63,7 @@ for (const canvas of canvases) {
     const orbit = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] }[event.key];
     if (!orbit) return;
     event.preventDefault();
-    press("Camera");
-    send(canvas, { orbit });
+    turn(orbit);
   });
 }
 still.addEventListener("change", () => canvases.forEach((canvas) => send(canvas, { still: still.matches })));

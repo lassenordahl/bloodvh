@@ -124,8 +124,20 @@ priv fn cast(mut s: Scene, at: u64, ray: math.Ray, mut last: Shadow) {
     let shared = last.turn % 2 == 1 && (last.depth - depth).abs() < 0.3
     let lit = if shared { last.lit } else { !s.bvh.occluded(math.Ray.new(point.add(n.scale(0.007)), LIGHT)) }
     last = Shadow { lit, depth, turn: if shared { 0 } else { 1 } }
-    s.light[at] = 0.1 + if lit { n.dot(LIGHT).max(0.0) * 0.75 } else { 0.0 }
+    s.light[at] = 0.1 + if lit { shading_normal(s, hit, n).dot(LIGHT).max(0.0) * 0.75 } else { 0.0 }
     s.depth[at] = depth
+}
+
+// Flat triangles from outside, and a smooth surface through the camera, which gets close enough to
+// see them.
+priv fn shading_normal(s: Scene, hit: bloodvh.Hit, flat: math.Vec3) -> math.Vec3 {
+    if s.inside == 0.0 { return flat }
+    let first = hit.triangle.to_u64() * 3
+    let a = s.normals[s.artery.indices[first].to_u64()].scale(1.0 - hit.u - hit.v)
+    let b = s.normals[s.artery.indices[first + 1].to_u64()].scale(hit.u)
+    let c = s.normals[s.artery.indices[first + 2].to_u64()].scale(hit.v)
+    let round = a.add(b).add(c).normalize_or_zero()
+    flat.lerp(if hit.side == bloodvh.Side.Front { round } else { round.neg() }, s.inside).normalize_or_zero()
 }
 
 // Averages the four cells around this one, unless they're at an edge or on different surfaces.
@@ -188,6 +200,8 @@ priv fn rim(ball: Ball, eye: math.Vec3, ahead: math.Vec3, depth: f32) -> f32 {
     if ball.radius < 0.02 { return 0.0 }
     let to = ball.middle.sub(eye)
     let along = to.dot(ahead)
+    // From inside the ball, or with it behind the camera, there's nothing to see.
+    if along <= 0.0 || to.dot(to) <= ball.radius * ball.radius { return 0.0 }
     let off = (to.dot(to) - along * along).max(0.0) / (ball.radius * ball.radius)
     if off >= 1.0 || along - ball.radius * std.f32.sqrt(1.0 - off) > depth { return 0.0 }
     off * off * off * off * 0.95 + 0.05
@@ -218,8 +232,9 @@ priv fn fill(s: Scene, mut out: [u8], x: u64, y: u64, red: u8, green: u8, blue: 
 
 priv fn draw_steps(s: Scene, mut out: [u8]) {
     draw_box(s, mut out, s.room, 1.0, 2)
+    if s.inside < 1.0 { draw_camera(s, mut out) }
     let ray = shown_ray(s)
-    let end = if s.bvh.raycast(ray) is .Some(hit) { hit.t } else { 2.0 }
+    let end = if s.bvh.raycast(ray) is .Some(hit) { hit.t } else { to_wall(s, ray) }
     let ball = shown_ball(s) ?? Ball { middle: math.Vec3.ZERO, radius: 0.0 }
     if s.boxes > 0 {
         s.bvh.for_each_box(s.boxes - 1) { box =>
@@ -234,13 +249,26 @@ priv fn draw_steps(s: Scene, mut out: [u8]) {
     }
     if s.show == Show.Ray || s.show == Show.All {
         line(s, mut out, ray.origin, ray.at(end), 1.0, 2)
-        draw_dot(s, mut out, ray.origin, 9)
         draw_dot(s, mut out, ray.at(end), 9)
     }
     if s.show == Show.Closest || s.show == Show.All { draw_closest(s, mut out) }
     if s.show == Show.Sight { draw_sight(s, mut out) }
     if s.show == Show.Hits { draw_hits(s, mut out) }
     if s.show == Show.Pick { draw_picked(s, mut out) }
+}
+
+// The camera in the room, with its picture in front of it.
+priv fn draw_camera(s: Scene, mut out: [u8]) {
+    let from = camera(s)
+    let up = from.up.scale(from.lens * 1.3)
+    let right = from.ahead.cross(from.up).scale(from.lens * 1.3 * aspect(s))
+    let middle = from.eye.add(from.ahead.scale(1.3))
+    let corners: [math.Vec3; 4] = [middle.add(up).add(right), middle.add(up).sub(right), middle.sub(up).sub(right), middle.sub(up).add(right)]
+    for i in 0..4 {
+        line(s, mut out, from.eye, corners[i], 1.0 - s.inside, 1)
+        line(s, mut out, corners[i], corners[(i + 1) % 4], 1.0 - s.inside, 2)
+    }
+    if s.inside == 0.0 { draw_dot(s, mut out, from.eye, 9) }
 }
 
 // A line between two points, faint past whatever blocks it.
@@ -269,6 +297,7 @@ priv fn draw_picked(s: Scene, mut out: [u8]) {
     let corners: [math.Vec3; 3] = [corner(s, hit.triangle, 0), corner(s, hit.triangle, 1), corner(s, hit.triangle, 2)]
     for i in 0..3 { line(s, mut out, corners[i], corners[(i + 1) % 3], 1.0, 2) }
     let at = ray.at(hit.t)
+    if s.pointer.is_none() { line(s, mut out, ray.origin, at, 0.8, 1) }
     line(s, mut out, at, at.add(hit.normal.scale(1.6)), 1.0, 2)
     draw_dot(s, mut out, at, 9)
 }
@@ -306,27 +335,61 @@ priv fn box_corner(box: math.Aabb, which: u64) -> math.Vec3 {
 }
 
 priv fn draw_dot(s: Scene, mut out: [u8], at: math.Vec3, wide: u64) {
-    let p = on_screen(s, at)
+    let q = s.view.mul_vec4(at.extend(1.0))
+    if q.w < NEAR { return }
+    let p = on_screen(s, q)
     let half = wide.to_f32() / 2.0
     for y in 0..wide { for x in 0..wide { blend(s, mut out, p.x + x.to_f32() - half, p.y + y.to_f32() - half, 1.0) } }
 }
 
-// The camera never gets close enough for a line to pass behind it. Whatever is behind the mesh
-// is faint.
+// Draws the part of a line that's in the picture. Whatever is behind the mesh is faint.
 priv fn line(s: Scene, mut out: [u8], from: math.Vec3, to: math.Vec3, strength: f32, thick: u64) {
-    let a = on_screen(s, from)
-    let b = on_screen(s, to)
-    let steps = (b.x - a.x).abs().max((b.y - a.y).abs()).max(1.0).min(4000.0)
+    // A line that starts at the camera is seen end-on, as a point.
+    if from.distance(s.eye) < 0.001 { return }
+    let a = s.view.mul_vec4(from.extend(1.0))
+    let b = s.view.mul_vec4(to.extend(1.0))
+    let start: f32 = 0.0
+    let end: f32 = 1.0
+    for side in 0..5 {
+        let p = within(a, side)
+        let q = within(b, side)
+        if p < 0.0 && q < 0.0 { return }
+        if p < 0.0 { start = start.max(p / (p - q)) }
+        if q < 0.0 { end = end.min(p / (p - q)) }
+    }
+    if start >= end { return }
+    let first = a.add(b.sub(a).scale(start))
+    let last = a.add(b.sub(a).scale(end))
+    let p = on_screen(s, first)
+    let q = on_screen(s, last)
+    let steps = (q.x - p.x).abs().max((q.y - p.y).abs()).max(1.0)
     for i in 0..=steps.to_u64() {
-        let p = a.lerp(b, i.to_f32() / steps)
-        let shown = if is_hidden(s, p) { strength * 0.25 } else { strength }
-        for y in 0..thick { for x in 0..thick { blend(s, mut out, p.x + x.to_f32(), p.y + y.to_f32(), shown) } }
+        let part = i.to_f32() / steps
+        let x = p.x + (q.x - p.x) * part
+        let y = p.y + (q.y - p.y) * part
+        // Even steps on the picture are longer the farther away they are.
+        let along = part * first.w / (last.w + (first.w - last.w) * part)
+        let at = from.lerp(to, start + (end - start) * along)
+        let shown = if is_hidden(s, x, y, at.distance(s.eye)) { strength * 0.25 } else { strength }
+        for down in 0..thick { for right in 0..thick { blend(s, mut out, x + right.to_f32(), y + down.to_f32(), shown) } }
     }
 }
 
-priv fn is_hidden(s: Scene, p: math.Vec3) -> bool {
-    if !(p.x >= 0.0 && p.y >= 0.0 && p.x < s.width.to_f32() && p.y < s.height.to_f32()) { return true }
-    s.depth[p.y.to_u64() / s.cell * columns(s) + p.x.to_u64() / s.cell] < 1.0 / p.z - 0.08
+// How far a point is past the near side of the view, or inside one of its other four. Below 0 is
+// out of the picture.
+priv fn within(q: math.Vec4, side: u64) -> f32 {
+    match side {
+        0 => q.w - NEAR
+        1 => q.w - q.x
+        2 => q.w + q.x
+        3 => q.w - q.y
+        _ => q.w + q.y
+    }
+}
+
+priv fn is_hidden(s: Scene, x: f32, y: f32, distance: f32) -> bool {
+    if !(x >= 0.0 && y >= 0.0 && x < s.width.to_f32() && y < s.height.to_f32()) { return true }
+    s.depth[y.to_u64() / s.cell * columns(s) + x.to_u64() / s.cell] < distance - 0.08
 }
 
 priv fn blend(s: Scene, mut out: [u8], x: f32, y: f32, strength: f32) {
@@ -338,8 +401,7 @@ priv fn blend(s: Scene, mut out: [u8], x: f32, y: f32, strength: f32) {
     }
 }
 
-// In pixels. `z` is one over the distance from the camera, which stays even along a line.
-priv fn on_screen(s: Scene, p: math.Vec3) -> math.Vec3 {
-    let q = s.view.mul_vec4(p.extend(1.0))
-    math.Vec3.new((q.x / q.w + 1.0) * 0.5 * s.width.to_f32(), (1.0 - q.y / q.w) * 0.5 * s.height.to_f32(), 1.0 / p.distance(s.eye))
+// In pixels.
+priv fn on_screen(s: Scene, q: math.Vec4) -> math.Vec2 {
+    math.Vec2.new((q.x / q.w + 1.0) * 0.5 * s.width.to_f32(), (1.0 - q.y / q.w) * 0.5 * s.height.to_f32())
 }
