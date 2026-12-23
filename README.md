@@ -1,6 +1,6 @@
 # bloodvh
 
-[![A red artery that splits, with blood cells around it. A small camera casts a ray at it, and thin boxes show the tree.](site/preview/card.png)](https://lassenordahl.github.io/bloodvh/)
+[![A red artery that splits, with blood cells around it. A ray hits it, and thin boxes show the tree.](site/preview/card.png)](https://lassenordahl.github.io/bloodvh/)
 
 Fast raycasts, closest points and collision tests for triangle meshes, written in
 [Blood](https://blood-lang.org).

@@ -18,11 +18,16 @@ for name in artery cell scene; do
     -e 's/cell\.phase \* 3\.1 \+ time \* 0\.23/0.0/' "$file" > "$file.new"
   mv "$file.new" "$file"
 done
-# Every other red, for a stronger dither than the site's. It holds up better in a small video.
+# Every other red, for a stronger dither than the site's, which holds up better in a small video. And
+# a dot where the ray starts, instead of the camera.
 draw=$work/site/viewer/draw.blood
-sed 's/\* 10\.0 + pattern)\.min(10\.0)\.to_u64()/* 5.0 + pattern).min(5.0).to_u64() * 2/' "$draw" > "$draw.new"
-if cmp -s "$draw" "$draw.new"; then echo "render: draw.blood picks its reds differently now" >&2; exit 1; fi
-mv "$draw.new" "$draw"
+swap() {
+  sed "s/$1/$2/" "$draw" > "$draw.new"
+  if cmp -s "$draw" "$draw.new"; then echo "render: draw.blood no longer has $1" >&2; exit 1; fi
+  mv "$draw.new" "$draw"
+}
+swap '\* 10\.0 + pattern)\.min(10\.0)\.to_u64()' '* 5.0 + pattern).min(5.0).to_u64() * 2'
+swap '{ draw_camera(s, mut out) }' '{ draw_dot(s, mut out, camera(s).eye, 9) }'
 (cd "$work" && blood build viewer.start --emit cdylib --target wasm32-unknown-unknown --release --opt=3 -o viewer.wasm)
 node site/preview/render.mjs "$work/viewer.wasm" "$@"
 cd "$root" && ls -l site/preview

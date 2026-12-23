@@ -7,10 +7,10 @@ import { crc32, deflateSync } from "node:zlib";
 
 process.chdir(import.meta.dirname);
 
-// The scene from its diagonal, with the camera in it going around once. It plays at half speed.
+// The scene from its diagonal, with the ray in it going around once. It plays at half speed.
 const SECONDS = (2 * Math.PI) / 0.7;
 const FRAMES = 540;
-const START = 9.8;
+const START = 9.45;
 // Half a turn swaps a cell's two halves, and the tree's boxes with them. So over the last frames, the
 // picture fades into the one from a loop earlier, which only differs in those boxes.
 const FADE = 45;
