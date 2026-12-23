@@ -1,0 +1,261 @@
+/// Fast raycasts and closest-point queries on triangle meshes.
+///
+/// One type, `Bvh`: build it once from your vertex and index buffers, then ask it questions.
+/// It keeps its own packed copy of the triangles, so your buffers are never borrowed, changed
+/// or reordered. No I/O, no capabilities, and queries never allocate.
+namespace bloodvh
+
+/// A mesh, ready to be queried. Built by `Bvh.build`.
+pub struct Bvh {
+    // Parents come before their children, and siblings sit side by side.
+    priv nodes: Vec<Node>
+    // Triangles in leaf order, and the caller's number for each.
+    priv tris: Vec<Tri>
+    priv ids: Vec<u32>
+}
+
+/// Why a mesh was refused. Only `Bvh.build` and `Bvh.refit` can fail; queries can't.
+@derive(Eq, Copy)
+pub enum Error {
+    /// `positions.len()` is not a multiple of three.
+    IncompleteVertex
+    /// `indices.len()` is not a multiple of three.
+    IncompleteTriangle
+    /// `indices[at]` names a vertex past the end of `positions`.
+    IndexOutOfRange { at: u64 }
+    /// Refit got a different number of triangles. Build a new `Bvh` instead.
+    TriangleCountChanged
+}
+
+/// Which side of a triangle a ray met. Seen from the front, vertices run counterclockwise.
+@derive(Eq, Copy)
+pub enum Side { Front, Back }
+
+/// Where a ray met the mesh. The point itself is `ray.at(hit.t)`.
+@derive(Eq, Copy)
+pub struct Hit {
+    /// Which triangle: its first index is `indices[triangle * 3]`.
+    pub triangle: u32
+    /// Distance along the ray, in multiples of `ray.dir`.
+    pub t: f32
+    /// Weight of the triangle's second vertex. The first weighs `1 - u - v`.
+    pub u: f32
+    /// Weight of the triangle's third vertex.
+    pub v: f32
+    /// Unit normal of the triangle's front, whichever side was hit.
+    pub normal: math.Vec3
+    pub side: Side
+}
+
+/// Limits on a ray query. Set only what you need: `RayOptions { max_t: 10.0 }`.
+@derive(Eq, Copy)
+pub struct RayOptions {
+    /// Ignore anything farther. A hit at exactly `max_t` counts.
+    pub max_t: f32 = std.f32.INFINITY
+    /// Count only this side. `.None` counts both.
+    pub only: Option<Side> = .None
+}
+
+/// The closest point on the mesh to some other point.
+@derive(Eq, Copy)
+pub struct Closest {
+    /// Which triangle: its first index is `indices[triangle * 3]`.
+    pub triangle: u32
+    /// The closest point, on the triangle's surface.
+    pub point: math.Vec3
+    pub distance: f32
+}
+
+/// Builds a tree from packed `x, y, z` positions and three indices per triangle.
+///
+/// ```blood
+/// let bvh = bloodvh.Bvh.build(positions, indices)?
+/// if bvh.raycast(ray) is .Some(hit) { select(hit.triangle) }
+/// ```
+pub fn Bvh.build(positions: [f32], indices: [u32]) -> Bvh fails { Error } {
+    let source = load(positions, indices)?
+    let (nodes, ids) = plan(source)
+    Bvh { nodes, tris: [source[id.to_u64()] for id in ids], ids }
+}
+
+/// Updates the tree after vertices move. Much cheaper than a rebuild, but queries slow down
+/// if the shape changes a lot; build again when that happens.
+///
+/// `indices` may point at different vertices, but the number of triangles must stay the same.
+/// If this fails, the tree is unchanged.
+pub fn Bvh.refit(mut bvh: Bvh, positions: [f32], indices: [u32]) fails { Error } {
+    if indices.len() != bvh.ids.len() * 3 { fail .TriangleCountChanged }
+    let source = load(positions, indices)?
+    for slot in 0..bvh.ids.len() { bvh.tris[slot] = source[bvh.ids[slot].to_u64()] }
+    refit_nodes(mut bvh)
+}
+
+/// The nearest hit, or `.None`. If several are equally near, the lowest triangle number wins.
+/// A ray with a zero direction, or anything infinite or NaN in it, hits nothing.
+///
+/// ```blood
+/// let ray = math.Ray.new(eye, target.sub(eye))
+/// if bvh.raycast(ray) is .Some(hit) { move_to(ray.at(hit.t)) }
+/// ```
+pub fn Bvh.raycast(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}) -> Option<Hit> {
+    let best: Option<Met> = .None
+    let lowest = std.u32.MAX
+    bvh.each_meeting(ray, options) { met, mut limit =>
+        let id = bvh.ids[met.slot]
+        if met.t < limit || id < lowest {
+            limit = met.t
+            lowest = id
+            best = .Some(met)
+        }
+    }
+    if best is .Some(met) { .Some(bvh.hit(met)) } else { .None }
+}
+
+/// Whether a ray hits anything. Quicker than `raycast`: it stops at the first hit it finds.
+///
+/// ```blood
+/// // Can `eye` see `target`? With this direction, `t` is 1 at the target.
+/// let ray = math.Ray.new(eye, target.sub(eye))
+/// let visible = !bvh.occluded(ray, bloodvh.RayOptions { max_t: 1.0 })
+/// ```
+pub fn Bvh.occluded(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}) -> bool {
+    let found = false
+    bvh.each_meeting(ray, options) { _, mut limit =>
+        found = true
+        limit = -1.0
+    }
+    found
+}
+
+/// Calls `f` with every hit, in no particular order. If `f` fails, the search stops there.
+///
+/// ```blood
+/// let crossings: u64 = 0
+/// bvh.for_each_hit(ray) { _ => crossings += 1 }
+/// let inside = crossings % 2 == 1   // for a closed mesh
+/// ```
+pub fn Bvh.for_each_hit(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}, f: Hit -> () fails E) fails E {
+    bvh.each_meeting(ray, options) { met, mut _ => f(bvh.hit(met))? }
+}
+
+/// The point on the mesh nearest to `point`, or `.None` if nothing is within `max_distance`.
+/// Something at exactly `max_distance` counts. Ties go to the lowest triangle number.
+///
+/// ```blood
+/// if bvh.closest_point(player, 0.5) is .Some(c) { push_away(c.point) }
+/// ```
+pub fn Bvh.closest_point(bvh: Bvh, point: math.Vec3, max_distance: f32 = std.f32.INFINITY) -> Option<Closest> {
+    if bvh.nodes.is_empty() || !point.is_finite() || !(max_distance >= 0.0) { return .None }
+    let limit = max_distance.to_f64() * max_distance.to_f64()
+    let best: Option<Near> = .None
+    let lowest = std.u32.MAX
+    let slot: u64 = 0
+    let stack = Stack {}
+    push(mut stack, 0, 0.0)
+    while pop(mut stack, limit) is .Some(at) {
+        let node = bvh.nodes[at]
+        if node.count > 0 {
+            for i in node.first.to_u64()..node.first.to_u64() + node.count.to_u64() {
+                let near = nearest_on(bvh.tris[i], point)
+                if near.distance_sq < limit || (near.distance_sq == limit && bvh.ids[i] < lowest) {
+                    limit = near.distance_sq
+                    lowest = bvh.ids[i]
+                    slot = i
+                    best = .Some(near)
+                }
+            }
+            continue
+        }
+        let left = node.first.to_u64()
+        let l = gap_sq(bvh.nodes[left], point)
+        let r = gap_sq(bvh.nodes[left + 1], point)
+        if l <= r {
+            push(mut stack, left + 1, r)
+            push(mut stack, left, l)
+        } else {
+            push(mut stack, left, l)
+            push(mut stack, left + 1, r)
+        }
+    }
+    let .Some(near) = best else { return .None }
+    .Some(Closest { triangle: bvh.ids[slot], point: near.point, distance: near.distance_sq.sqrt().to_f32() })
+}
+
+/// The box around the whole mesh, as of the last build or refit. Empty for an empty mesh.
+pub fn Bvh.bounds(bvh: Bvh) -> math.Aabb {
+    if bvh.nodes.is_empty() { math.Aabb.EMPTY } else { box_of(bvh.nodes[0]) }
+}
+
+/// How many triangles the mesh has.
+pub fn Bvh.triangle_count(bvh: Bvh) -> u64 { bvh.ids.len() }
+
+/// Calls `f` with the tree's boxes `depth` levels down, for drawing. Level 0 is `bounds()`;
+/// branches that end sooner give their last box.
+pub fn Bvh.for_each_box(bvh: Bvh, depth: u64, f: math.Aabb -> () fails E) fails E {
+    if bvh.nodes.is_empty() { return }
+    let level: Vec<u32> = [0]
+    for _ in 0..depth {
+        let next: Vec<u32> = []
+        for at in level {
+            let node = bvh.nodes[at.to_u64()]
+            if node.count > 0 { next.push(at) } else {
+                next.push(node.first)
+                next.push(node.first + 1)
+            }
+        }
+        if next.len() == level.len() { break }
+        level = move next
+    }
+    for at in level { f(box_of(bvh.nodes[at.to_u64()]))? }
+}
+
+/// The ray under a point on screen, from a camera's inverse view-projection matrix.
+///
+/// `x` runs from -1 at the left to 1 at the right, and `y` from -1 at the bottom to 1 at the top.
+/// `t` is 0 on the near plane and 1 on the far plane. Expects depth from 0 (near) to 1 (far),
+/// as `math.Mat4.perspective_rh_zo` makes.
+pub fn screen_ray(inverse_view_projection: math.Mat4, x: f32, y: f32) -> math.Ray {
+    let near = inverse_view_projection.mul_vec4(math.Vec4.new(x, y, 0.0, 1.0))
+    let far = inverse_view_projection.mul_vec4(math.Vec4.new(x, y, 1.0, 1.0))
+    let origin = math.Vec3.new(near.x / near.w, near.y / near.w, near.z / near.w)
+    let end = math.Vec3.new(far.x / far.w, far.y / far.w, far.z / far.w)
+    math.Ray.new(origin, end.sub(origin))
+}
+
+priv fn Bvh.hit(bvh: Bvh, met: Met) -> Hit {
+    Hit { triangle: bvh.ids[met.slot], t: met.t, u: met.u, v: met.v, normal: normal_of(bvh.tris[met.slot]), side: met.side }
+}
+
+// Calls `f` for each triangle the ray meets no farther than `limit`, nearer boxes first.
+// Lowering `limit` skips everything beyond it.
+@inline(always)
+priv fn Bvh.each_meeting(bvh: Bvh, ray: math.Ray, options: RayOptions, f: (Met, mut f32) -> () fails E) fails E {
+    if bvh.nodes.is_empty() || !ray.is_finite() || ray.dir == math.Vec3.ZERO { return }
+    let slabs = slabs_of(ray)
+    let limit = options.max_t
+    let stack = Stack {}
+    push(mut stack, 0, enter(slabs, bvh.nodes[0]).to_f64())
+    while pop(mut stack, limit.to_f64()) is .Some(top) {
+        let at = top
+        while true {
+            let node = bvh.nodes[at]
+            if node.count > 0 {
+                for slot in node.first.to_u64()..node.first.to_u64() + node.count.to_u64() {
+                    if meet(ray, bvh.tris[slot], slot) is .Some(met) {
+                        let wanted = if options.only is .Some(side) { side == met.side } else { true }
+                        if wanted && met.t <= limit { f(met, mut limit)? }
+                    }
+                }
+                break
+            }
+            let left = node.first.to_u64()
+            let l = enter(slabs, bvh.nodes[left])
+            let r = enter(slabs, bvh.nodes[left + 1])
+            let near = if r < l { left + 1 } else { left }
+            let far = if r < l { left } else { left + 1 }
+            if l.max(r) <= limit && l.max(r) != MISS { push(mut stack, far, l.max(r).to_f64()) }
+            if !(l.min(r) <= limit) || l.min(r) == MISS { break }
+            at = near
+        }
+    }
+}

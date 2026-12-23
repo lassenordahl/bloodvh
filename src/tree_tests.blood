@@ -1,0 +1,86 @@
+/// The tree's own rules, checked from the inside.
+namespace bloodvh
+
+priv fn holds(outer: Node, lo: math.Vec3, hi: math.Vec3) -> bool {
+    outer.lo.x <= lo.x && outer.lo.y <= lo.y && outer.lo.z <= lo.z && outer.hi.x >= hi.x && outer.hi.y >= hi.y && outer.hi.z >= hi.z
+}
+
+// Every slot is in exactly one leaf, every id appears once, boxes hold what's under them, and
+// nothing is deeper than the traversal stack.
+priv fn check_tree(bvh: Bvh) needs { std.test.Asserts } {
+    let slots: Vec<u32> = [0u32 for _ in 0..bvh.ids.len()]
+    let ids: Vec<u32> = [0u32 for _ in 0..bvh.ids.len()]
+    let depth: Vec<u64> = [0u64 for _ in 0..bvh.nodes.len()]
+    for at in 0..bvh.nodes.len() {
+        let node = bvh.nodes[at]
+        assert depth[at] < 64
+        if node.count > 0 {
+            for slot in node.first.to_u64()..node.first.to_u64() + node.count.to_u64() {
+                slots[slot] += 1
+                ids[bvh.ids[slot].to_u64()] += 1
+                let box = hull(bvh.tris[slot])
+                assert holds(node, box.min, box.max)
+            }
+        } else {
+            for child in [node.first.to_u64(), node.first.to_u64() + 1] {
+                assert child > at
+                depth[child] = depth[at] + 1
+                assert holds(node, bvh.nodes[child].lo, bvh.nodes[child].hi)
+            }
+        }
+    }
+    for n in slots { assert n == 1 }
+    for n in ids { assert n == 1 }
+}
+
+priv fn grid(n: u64, wave: f32) -> (Vec<f32>, Vec<u32>) {
+    let positions: Vec<f32> = []
+    let indices: Vec<u32> = []
+    for y in 0..=n {
+        for x in 0..=n {
+            positions.push(x.to_f32())
+            positions.push(((x * 7 + y * 13) % 5).to_f32() * wave)
+            positions.push(y.to_f32())
+        }
+    }
+    for y in 0..n {
+        for x in 0..n {
+            let at = (y * (n + 1) + x).to_u32()
+            let below = at + n.to_u32() + 1
+            for i in [at, below, at + 1, at + 1, below, below + 1] { indices.push(i) }
+        }
+    }
+    (positions, indices)
+}
+
+test "a tree keeps its rules when built and refitted" {
+    let (flat, indices) = grid(24, 0.0)
+    let (bumpy, _) = grid(24, 1.5)
+    let bvh = Bvh.build(flat, indices)?
+    check_tree(bvh)
+    bvh.refit(bumpy, indices)?
+    check_tree(bvh)
+}
+
+test "triangles that can't be told apart still split" {
+    let positions = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    let indices: Vec<u32> = [(i % 3).to_u32() for i in 0..3000]
+    check_tree(Bvh.build(positions, indices)?)
+}
+
+// Each cut can only peel off the farthest triangle, on one axis after another: the deepest tree
+// that floats allow.
+test "meshes that shrink toward a point don't outgrow the stack" {
+    let positions: Vec<f32> = []
+    for axis in 0..3 {
+        let size: f32 = 1000000000000000000.0
+        for _ in 0..36 {
+            for _ in 0..3 { for i in 0..3 { positions.push(if i == axis { size } else { 0.0 }) } }
+            size *= 0.03125
+        }
+    }
+    let indices: Vec<u32> = [i.to_u32() for i in 0..positions.len() / 3]
+    let bvh = Bvh.build(positions, indices)?
+    check_tree(bvh)
+    assert bvh.closest_point(math.Vec3.new(1000000000000000000.0, 0.0, 0.0)) is .Some(c) && c.triangle == 0
+}

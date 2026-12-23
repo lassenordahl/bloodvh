@@ -1,0 +1,164 @@
+/// Tests against one box or one triangle. Triangle math runs in `f64`, so results hold up far
+/// from the origin.
+namespace bloodvh
+
+priv const MISS: f32 = std.f32.INFINITY
+// Box distances are rounded, so widen each box by a few steps rather than lose a hit on its edge.
+priv const SLACK: f32 = 1.0000005
+
+// A ray, prepared for testing against many boxes.
+@derive(Copy)
+priv struct Slabs { origin: math.Vec3, inverse: math.Vec3 }
+
+priv fn slabs_of(ray: math.Ray) -> Slabs {
+    Slabs { origin: ray.origin, inverse: math.Vec3.new(1.0 / ray.dir.x, 1.0 / ray.dir.y, 1.0 / ray.dir.z) }
+}
+
+// How far along the ray the box starts, or `MISS`. Never farther than anything inside it.
+@inline(always)
+priv fn enter(s: Slabs, n: Node) -> f32 {
+    let t0: f32 = 0.0
+    let t1 = std.f32.INFINITY
+    slab(s.origin.x, s.inverse.x, n.lo.x, n.hi.x, mut t0, mut t1)
+    slab(s.origin.y, s.inverse.y, n.lo.y, n.hi.y, mut t0, mut t1)
+    slab(s.origin.z, s.inverse.z, n.lo.z, n.hi.z, mut t0, mut t1)
+    if t0 <= t1 * SLACK { t0 / SLACK } else { MISS }
+}
+
+// A ray lying exactly on a face gives NaN, which loses both comparisons and so rules nothing out.
+@inline(always)
+priv fn slab(origin: f32, inverse: f32, lo: f32, hi: f32, mut t0: f32, mut t1: f32) {
+    let a = (lo - origin) * inverse
+    let b = (hi - origin) * inverse
+    let near = if inverse < 0.0 { b } else { a }
+    let far = if inverse < 0.0 { a } else { b }
+    if near > t0 { t0 = near }
+    if far < t1 { t1 = far }
+}
+
+// A ray meeting the triangle in `slot`.
+@derive(Copy)
+priv struct Met { slot: u64, t: f32, u: f32, v: f32, side: Side }
+
+@derive(Copy)
+priv struct Vec3d { x: f64, y: f64, z: f64 }
+
+@inline(always)
+priv fn wide(v: math.Vec3) -> Vec3d { Vec3d { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+
+@inline(always)
+priv fn Vec3d.sub(a: Vec3d, b: Vec3d) -> Vec3d { Vec3d { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+@inline(always)
+priv fn Vec3d.dot(a: Vec3d, b: Vec3d) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+@inline(always)
+priv fn Vec3d.cross(a: Vec3d, b: Vec3d) -> Vec3d {
+    Vec3d { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+// `a + ab * s + ac * t`
+@inline(always)
+priv fn Vec3d.mix(a: Vec3d, ab: Vec3d, s: f64, ac: Vec3d, t: f64) -> Vec3d {
+    Vec3d { x: a.x + ab.x * s + ac.x * t, y: a.y + ab.y * s + ac.y * t, z: a.z + ab.z * s + ac.z * t }
+}
+
+// Moller-Trumbore. Every rejection is written so that NaN is a miss.
+@inline(always)
+priv fn meet(ray: math.Ray, tri: Tri, slot: u64) -> Option<Met> {
+    let a = wide(tri.a)
+    let ab = wide(tri.b).sub(a)
+    let ac = wide(tri.c).sub(a)
+    let dir = wide(ray.dir)
+    let p = dir.cross(ac)
+    let det = ab.dot(p)
+    if !(det > 0.0 || det < 0.0) { return .None }
+    let inverse = 1.0 / det
+    let from = wide(ray.origin).sub(a)
+    let u = from.dot(p) * inverse
+    if !(u >= 0.0 && u <= 1.0) { return .None }
+    let q = from.cross(ab)
+    let v = dir.dot(q) * inverse
+    if !(v >= 0.0 && u + v <= 1.0) { return .None }
+    let t = ac.dot(q) * inverse
+    if !(t >= 0.0 && t <= std.f32.MAX.to_f64()) { return .None }
+    .Some(Met { slot, t: t.to_f32(), u: u.to_f32(), v: v.to_f32(), side: if det > 0.0 { .Front } else { .Back } })
+}
+
+priv fn normal_of(tri: Tri) -> math.Vec3 {
+    let a = wide(tri.a)
+    let n = wide(tri.b).sub(a).cross(wide(tri.c).sub(a))
+    let length = n.dot(n).sqrt()
+    if !(length > 0.0) { return math.Vec3.ZERO }
+    math.Vec3.new((n.x / length).to_f32(), (n.y / length).to_f32(), (n.z / length).to_f32())
+}
+
+// Squared distance from a point to the box, 0 inside. Never more than to anything in the box.
+@inline(always)
+priv fn gap_sq(n: Node, p: math.Vec3) -> f64 {
+    let x = outside(p.x, n.lo.x, n.hi.x)
+    let y = outside(p.y, n.lo.y, n.hi.y)
+    let z = outside(p.z, n.lo.z, n.hi.z)
+    (x * x + y * y + z * z) * 0.999999999999
+}
+
+@inline(always)
+priv fn outside(p: f32, lo: f32, hi: f32) -> f64 {
+    if p < lo { lo.to_f64() - p.to_f64() } else if p > hi { p.to_f64() - hi.to_f64() } else { 0.0 }
+}
+
+@derive(Copy)
+priv struct Near { point: math.Vec3, distance_sq: f64 }
+
+// Finds which corner, edge or face the point is nearest to (Ericson, Real-Time Collision
+// Detection, 5.1.5).
+priv fn nearest_on(tri: Tri, point: math.Vec3) -> Near {
+    let p = wide(point)
+    let a = wide(tri.a)
+    let b = wide(tri.b)
+    let c = wide(tri.c)
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let n = ab.cross(ac)
+    if !(n.dot(n) > ab.dot(ab) * ac.dot(ac) * FLAT) {
+        return nearer(near_on_edge(p, a, b), nearer(near_on_edge(p, b, c), near_on_edge(p, c, a)))
+    }
+    let d1 = ab.dot(p.sub(a))
+    let d2 = ac.dot(p.sub(a))
+    if d1 <= 0.0 && d2 <= 0.0 { return near_at(p, a) }
+    let d3 = ab.dot(p.sub(b))
+    let d4 = ac.dot(p.sub(b))
+    if d3 >= 0.0 && d4 <= d3 { return near_at(p, b) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return near_at(p, a.mix(ab, d1 / (d1 - d3), ac, 0.0)) }
+    let d5 = ab.dot(p.sub(c))
+    let d6 = ac.dot(p.sub(c))
+    if d6 >= 0.0 && d5 <= d6 { return near_at(p, c) }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return near_at(p, a.mix(ab, 0.0, ac, d2 / (d2 - d6))) }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let s = (d4 - d3) / (d4 - d3 + (d5 - d6))
+        return near_at(p, a.mix(ab, 1.0 - s, ac, s))
+    }
+    let total = va + vb + vc
+    near_at(p, a.mix(ab, vb / total, ac, vc / total))
+}
+
+// A flat triangle is only its edges, and the regions above would divide by zero on one.
+priv const FLAT: f64 = 0.000000000000000000000001
+
+priv fn near_on_edge(p: Vec3d, a: Vec3d, b: Vec3d) -> Near {
+    let ab = b.sub(a)
+    let length_sq = ab.dot(ab)
+    let s = if length_sq > 0.0 { (ab.dot(p.sub(a)) / length_sq).max(0.0).min(1.0) } else { 0.0 }
+    near_at(p, a.mix(ab, s, ab, 0.0))
+}
+
+@inline(always)
+priv fn nearer(a: Near, b: Near) -> Near { if b.distance_sq < a.distance_sq { b } else { a } }
+
+priv fn near_at(p: Vec3d, q: Vec3d) -> Near {
+    let d = p.sub(q)
+    Near { point: math.Vec3.new(q.x.to_f32(), q.y.to_f32(), q.z.to_f32()), distance_sq: d.dot(d) }
+}

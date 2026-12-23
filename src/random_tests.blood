@@ -1,0 +1,222 @@
+/// The tree must agree with plain triangle math on every triangle, on random meshes.
+namespace bloodvh
+
+@derive(Copy)
+priv struct Space {
+    // Whole numbers make ties, shared edges and flat triangles common. Fractions make rounding.
+    whole: bool
+    far: f32
+}
+
+priv fn coord(mut t: std.Tape, s: Space) -> f32 {
+    if s.whole { t.pick(9).to_f32() - 4.0 + s.far } else { (t.pick(80001).to_f32() - 40000.0) / 9973.0 + s.far }
+}
+
+priv fn point(mut t: std.Tape, s: Space) -> math.Vec3 { math.Vec3.new(coord(mut t, s), coord(mut t, s), coord(mut t, s)) }
+
+// Aims at a corner or an edge half the time, where a box is easiest to miss.
+priv fn aim(mut t: std.Tape, tris: [Tri], s: Space) -> math.Ray {
+    let origin = point(mut t, s)
+    if tris.is_empty() || t.pick(2) == 0 { return math.Ray.new(origin, point(mut t, Space { far: 0.0, ..s })) }
+    let tri = tris[t.pick(tris.len())]
+    let target = if t.pick(2) == 0 { tri.a } else { tri.a.add(tri.b).scale(0.5) }
+    math.Ray.new(origin, target.sub(origin))
+}
+
+priv fn check_queries(bvh: Bvh, tris: [Tri], mut t: std.Tape, s: Space) needs { std.test.Asserts } {
+    for _ in 0..16 {
+        let ray = aim(mut t, tris, s)
+        let options = RayOptions {
+            max_t: if t.pick(2) == 0 { std.f32.INFINITY } else { t.pick(5).to_f32() }
+            only: if t.pick(3) == 0 { .Some(.Front) } else { .None }
+        }
+        let want: Option<Met> = .None
+        let count: u64 = 0
+        for i in 0..tris.len() {
+            let .Some(met) = meet(ray, tris[i], i) else { continue }
+            if met.t > options.max_t || (options.only.is_some() && met.side == Side.Back) { continue }
+            count += 1
+            let nearer = if want is .Some(w) { met.t < w.t } else { true }
+            if nearer { want = .Some(met) }
+        }
+        let got = bvh.raycast(ray, options)
+        assert got.is_some() == want.is_some()
+        if got is .Some(g) && want is .Some(w) {
+            assert g.triangle.to_u64() == w.slot
+            assert g.t == w.t && g.u == w.u && g.v == w.v && g.side == w.side
+        }
+        assert bvh.occluded(ray, options) == want.is_some()
+        let seen: u64 = 0
+        bvh.for_each_hit(ray, options) { _ => seen += 1 }
+        assert seen == count
+
+        let from = point(mut t, s)
+        let reach = if t.pick(2) == 0 { std.f32.INFINITY } else { t.pick(4).to_f32() }
+        let best = std.f64.INFINITY
+        let lowest: u64 = 0
+        for i in 0..tris.len() {
+            let near = nearest_on(tris[i], from)
+            if near.distance_sq < best {
+                best = near.distance_sq
+                lowest = i
+            }
+        }
+        let closest = bvh.closest_point(from, reach)
+        assert closest.is_some() == (!tris.is_empty() && best <= reach.to_f64() * reach.to_f64())
+        if closest is .Some(c) { assert c.triangle.to_u64() == lowest && c.distance == best.sqrt().to_f32() }
+    }
+}
+
+priv fn trial(mut t: std.Tape, s: Space) needs { std.test.Asserts } fails { Error } {
+    let vertices = t.pick(40) + 1
+    let positions: Vec<f32> = [coord(mut t, s) for _ in 0..vertices * 3]
+    let indices: Vec<u32> = [t.pick(vertices).to_u32() for _ in 0..t.pick(90) * 3]
+    let bvh = Bvh.build(positions, indices)?
+    check_tree(bvh)
+    check_queries(bvh, load(positions, indices)?, mut t, s)
+    let moved: Vec<f32> = [coord(mut t, s) for _ in 0..vertices * 3]
+    bvh.refit(moved, indices)?
+    check_tree(bvh)
+    check_queries(bvh, load(moved, indices)?, mut t, s)
+}
+
+test "queries match plain triangle math on whole numbers" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    trial(mut t, Space { whole: true, far: 0.0 })?
+}
+
+test "queries match plain triangle math on fractions" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    trial(mut t, Space { whole: false, far: 0.0 })?
+}
+
+test "queries match plain triangle math a million units away" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    trial(mut t, Space { whole: t.pick(2) == 0, far: 1000000.0 })?
+}
+
+priv fn less(a: Vec3d, b: Vec3d) -> Vec3d { Vec3d { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+priv fn dot(a: Vec3d, b: Vec3d) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+priv fn cross(a: Vec3d, b: Vec3d) -> Vec3d {
+    Vec3d { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+// The same answer the long way round: the nearest edge, or the foot of the perpendicular if it
+// lands inside.
+priv fn plain_distance(tri: Tri, point: math.Vec3) -> f64 {
+    let p = wide(point)
+    let a = wide(tri.a)
+    let b = wide(tri.b)
+    let c = wide(tri.c)
+    let best = near_on_edge(p, a, b).distance_sq.min(near_on_edge(p, b, c).distance_sq).min(near_on_edge(p, c, a).distance_sq)
+    let n = cross(less(b, a), less(c, a))
+    let inside = dot(n, cross(less(b, a), less(p, a))) > 0.0
+        && dot(n, cross(less(c, b), less(p, b))) > 0.0
+        && dot(n, cross(less(a, c), less(p, c))) > 0.0
+    let height = dot(n, less(p, a))
+    if inside { best.min(height * height / dot(n, n)).sqrt() } else { best.sqrt() }
+}
+
+test "the nearest point on a triangle, found two ways" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: t.pick(2) == 0, far: 0.0 }
+    for _ in 0..200 {
+        let a = point(mut t, s)
+        let b = if t.pick(8) == 0 { a } else { point(mut t, s) }
+        let c = if t.pick(8) == 0 { b } else { point(mut t, s) }
+        let from = point(mut t, s)
+        let near = nearest_on(Tri { a, b, c }, from)
+        assert (near.distance_sq.sqrt() - plain_distance(Tri { a, b, c }, from)).abs() < 0.000000001
+    }
+}
+
+priv fn whole(mut t: std.Tape) -> [i64; 3] { [t.pick(41).to_i64() - 20, t.pick(41).to_i64() - 20, t.pick(41).to_i64() - 20] }
+
+priv fn whole_vec(a: [i64; 3]) -> math.Vec3 { math.Vec3.new(a[0].to_f32(), a[1].to_f32(), a[2].to_f32()) }
+
+priv fn whole_sub(a: [i64; 3], b: [i64; 3]) -> [i64; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+
+priv fn whole_dot(a: [i64; 3], b: [i64; 3]) -> i64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+priv fn whole_cross(a: [i64; 3], b: [i64; 3]) -> [i64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+// Cuts the triangle's plane, then asks if the crossing is inside each edge. Whole numbers make
+// it exact, edges and corners included.
+test "a ray meets a triangle exactly when whole-number math says so" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0..200 {
+        let a = whole(mut t)
+        let b = whole(mut t)
+        let c = whole(mut t)
+        let from = whole(mut t)
+        // Aim at a corner, along an edge or just outside one, where mistakes hide.
+        let weights: [i64; 3] = [t.pick(3).to_i64(), t.pick(3).to_i64(), t.pick(3).to_i64()]
+        if t.pick(2) == 0 {
+            weights = [t.pick(200).to_i64(), t.pick(200).to_i64(), t.pick(200).to_i64()]
+            weights[t.pick(3)] = -1
+        }
+        let sum = weights[0] + weights[1] + weights[2]
+        let mix: [i64; 3] = [
+            a[0] * weights[0] + b[0] * weights[1] + c[0] * weights[2] - from[0] * sum,
+            a[1] * weights[0] + b[1] * weights[1] + c[1] * weights[2] - from[1] * sum,
+            a[2] * weights[0] + b[2] * weights[1] + c[2] * weights[2] - from[2] * sum,
+        ]
+        let dir = if t.pick(4) == 0 { whole(mut t) } else { mix }
+        let n = whole_cross(whole_sub(b, a), whole_sub(c, a))
+        let slope = whole_dot(dir, n)
+        let height = whole_dot(whole_sub(a, from), n)
+        let want = slope != 0 && height * slope >= 0
+        for edge in [(a, b), (b, c), (c, a)] {
+            let (p, q) = edge
+            let across = whole_dot(n, whole_cross(whole_sub(q, p), whole_sub(from, p))) * slope + whole_dot(n, whole_cross(whole_sub(q, p), dir)) * height
+            if slope != 0 && (across < 0) != (slope < 0) && across != 0 { want = false }
+        }
+        let got = meet(math.Ray.new(whole_vec(from), whole_vec(dir)), Tri { a: whole_vec(a), b: whole_vec(b), c: whole_vec(c) }, 0)
+        assert got.is_some() == want
+        if got is .Some(met) {
+            assert (met.t.to_f64() - height.to_f64() / slope.to_f64()).abs() < 0.000001 * (1.0 + met.t.to_f64())
+            assert (met.side == Side.Front) == (slope < 0)
+        }
+    }
+}
+
+test "no ray slips out of a closed mesh through an edge or a corner" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    // A lumpy ball: rings of points around the origin, joined up, with a cap at each end.
+    let rings: u64 = 6
+    let around: u64 = 8
+    let positions: Vec<f32> = []
+    for ring in 0..rings {
+        for step in 0..around {
+            let up = 3.14159265 * (ring + 1).to_f32() / (rings + 1).to_f32()
+            let turn = 6.2831853 * step.to_f32() / around.to_f32()
+            let r = 1.0 + t.pick(1000).to_f32() / 997.0
+            for x in [up.sin() * turn.cos() * r, up.cos() * r, up.sin() * turn.sin() * r] { positions.push(x) }
+        }
+    }
+    for y in [1.7f32, -1.3] { for x in [0.0f32, y, 0.0] { positions.push(x) } }
+    let top = (rings * around).to_u32()
+    let indices: Vec<u32> = []
+    for step in 0..around {
+        let next = (step + 1) % around
+        for i in [top, next.to_u32(), step.to_u32()] { indices.push(i) }
+        let last = (rings - 1) * around
+        for i in [top + 1, (last + step).to_u32(), (last + next).to_u32()] { indices.push(i) }
+        for ring in 0..rings - 1 {
+            let a = (ring * around + step).to_u32()
+            let b = (ring * around + next).to_u32()
+            for i in [a, b, a + around.to_u32(), b, b + around.to_u32(), a + around.to_u32()] { indices.push(i) }
+        }
+    }
+    let bvh = Bvh.build(positions, indices)?
+    let origin = math.Vec3.new(t.pick(100).to_f32() / 1009.0, t.pick(100).to_f32() / 1013.0, t.pick(100).to_f32() / 1019.0)
+    for _ in 0..400 {
+        let tri = bvh.tris[t.pick(bvh.tris.len())]
+        let along = t.pick(1001).to_f32() / 1000.0
+        assert bvh.occluded(math.Ray.new(origin, tri.a.add(tri.b.sub(tri.a).scale(along)).sub(origin)))
+    }
+}

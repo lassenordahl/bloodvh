@@ -1,0 +1,8 @@
+/// Fast raycasts and closest-point queries on triangle meshes.
+Package {
+    name: "bloodvh"
+    version: "0.1.0"
+    src: "src"
+    deps: [Dep { name: "math", source: .Blood }]
+    caps: []
+}

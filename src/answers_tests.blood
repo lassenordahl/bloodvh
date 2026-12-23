@@ -1,0 +1,143 @@
+/// Hand-worked answers: every promise in the docs, checked once.
+namespace bloodvh.tests
+
+// Two parallel right triangles, at z = -2 and z = 0. The far one comes first.
+priv const LAYERS: [f32; 18] = [
+    0.0f32, 0.0, -2.0, 1.0, 0.0, -2.0, 0.0, 1.0, -2.0,
+    0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+]
+
+priv fn layers(indices: Vec<u32>) -> bloodvh.Bvh fails { bloodvh.Error } { bloodvh.Bvh.build(LAYERS, indices)? }
+
+priv fn down(x: f32, y: f32) -> math.Ray { math.Ray.new(math.Vec3.new(x, y, 3.0), math.Vec3.NEG_Z) }
+
+test "raycast gives the nearest hit, whatever the index order" {
+    let hit = layers([0, 1, 2, 3, 4, 5])?.raycast(down(0.25, 0.5))
+    assert hit == .Some(bloodvh.Hit { triangle: 1, t: 3.0, u: 0.25, v: 0.5, normal: math.Vec3.Z, side: .Front })
+}
+
+test "t is in multiples of a direction of any length" {
+    let ray = math.Ray.new(math.Vec3.new(0.25, 0.25, 3.0), math.Vec3.new(0.0, 0.0, -2.0))
+    assert layers([3, 4, 5])?.raycast(ray) is .Some(hit) && hit.t == 1.5
+}
+
+test "a hit at exactly max_t counts, and one past it does not" {
+    let bvh = layers([0, 1, 2, 3, 4, 5])?
+    let ray = down(0.25, 0.25)
+    assert bvh.raycast(ray, bloodvh.RayOptions { max_t: 3.0 }).is_some()
+    assert bvh.raycast(ray, bloodvh.RayOptions { max_t: 2.75 }).is_none()
+    assert bvh.occluded(ray, bloodvh.RayOptions { max_t: 3.0 })
+    assert !bvh.occluded(ray, bloodvh.RayOptions { max_t: 2.75 })
+}
+
+test "only looks past triangles that face the other way" {
+    // The near triangle is wound backwards, so its front faces away.
+    let bvh = layers([0, 1, 2, 3, 5, 4])?
+    let front = bvh.raycast(down(0.25, 0.25), bloodvh.RayOptions { only: .Some(.Front) })
+    let back = bvh.raycast(down(0.25, 0.25), bloodvh.RayOptions { only: .Some(.Back) })
+    assert front is .Some(f) && f.triangle == 0 && f.t == 5.0
+    assert back is .Some(b) && b.triangle == 1 && b.t == 3.0 && b.normal == math.Vec3.NEG_Z
+}
+
+test "misses: outside, behind, parallel, zero direction and NaN" {
+    let bvh = layers([0, 1, 2, 3, 4, 5])?
+    let from = math.Vec3.new(0.25, 0.25, 3.0)
+    assert bvh.raycast(down(0.9, 0.9)).is_none()
+    for dir in [math.Vec3.Z, math.Vec3.X, math.Vec3.ZERO, math.Vec3.splat(std.f32.NAN)] {
+        assert bvh.raycast(math.Ray.new(from, dir)).is_none()
+    }
+}
+
+test "ties go to the lowest triangle number" {
+    let same: Vec<u32> = [3, 4, 5, 3, 4, 5, 3, 4, 5, 3, 4, 5, 3, 4, 5, 3, 4, 5]
+    let bvh = layers(same)?
+    assert bvh.raycast(down(0.25, 0.25)) is .Some(hit) && hit.triangle == 0
+    assert bvh.closest_point(math.Vec3.new(0.25, 0.25, 1.0)) is .Some(c) && c.triangle == 0
+}
+
+@derive(Copy)
+pub struct Stop {}
+
+test "for_each_hit visits every hit, and stops when the callback fails" {
+    let bvh = layers([0, 1, 2, 3, 4, 5])?
+    let total: f32 = 0.0
+    bvh.for_each_hit(down(0.25, 0.25)) { hit => total += hit.t }
+    assert total == 8.0
+    let seen: u64 = 0
+    let stopped = try bvh.for_each_hit(down(0.25, 0.25)) { hit =>
+        seen += 1
+        if hit.t > 0.0 { fail Stop {} }
+    }
+    assert stopped.is_err()
+    assert seen == 1
+}
+
+priv fn near(bvh: bloodvh.Bvh, x: f32, y: f32, z: f32) -> bloodvh.Closest {
+    bvh.closest_point(math.Vec3.new(x, y, z)) ?? bloodvh.Closest { triangle: 9, point: math.Vec3.ZERO, distance: -1.0 }
+}
+
+test "closest_point finds faces, edges and corners" {
+    let bvh = layers([3, 4, 5])?
+    assert near(bvh, 0.25, 0.25, 2.0) == bloodvh.Closest { triangle: 0, point: math.Vec3.new(0.25, 0.25, 0.0), distance: 2.0 }
+    assert near(bvh, 0.5, -3.0, 0.0) == bloodvh.Closest { triangle: 0, point: math.Vec3.new(0.5, 0.0, 0.0), distance: 3.0 }
+    assert near(bvh, -3.0, -4.0, 0.0) == bloodvh.Closest { triangle: 0, point: math.Vec3.ZERO, distance: 5.0 }
+    assert near(bvh, 1.0, 1.0, 0.0).point == math.Vec3.new(0.5, 0.5, 0.0)
+}
+
+test "closest_point ignores anything past max_distance, but keeps something exactly there" {
+    let bvh = layers([3, 4, 5])?
+    let above = math.Vec3.new(0.25, 0.25, 2.0)
+    assert bvh.closest_point(above, 2.0).is_some()
+    assert bvh.closest_point(above, 1.99).is_none()
+}
+
+test "refit follows moved vertices" {
+    let bvh = layers([0, 1, 2, 3, 4, 5])?
+    let moved = [LAYERS[i] + (if i % 3 == 0 { 5.0f32 } else { 0.0 }) for i in 0..18]
+    assert bvh.raycast(down(5.25, 0.25)).is_none()
+    bvh.refit(moved, [0u32, 1, 2, 3, 4, 5])?
+    assert bvh.raycast(down(5.25, 0.25)).is_some()
+    assert bvh.bounds() == math.Aabb.new(math.Vec3.new(5.0, 0.0, -2.0), math.Vec3.new(6.0, 1.0, 0.0))
+}
+
+test "bad buffers are refused, and a failed refit changes nothing" {
+    assert (try bloodvh.Bvh.build(LAYERS[0..4], [0u32, 1, 2])).err() == .Some(bloodvh.Error.IncompleteVertex)
+    assert (try bloodvh.Bvh.build(LAYERS, [0u32, 1])).err() == .Some(bloodvh.Error.IncompleteTriangle)
+    assert (try bloodvh.Bvh.build(LAYERS, [0u32, 1, 6])).err() == .Some(bloodvh.Error.IndexOutOfRange { at: 2 })
+    let bvh = layers([3, 4, 5])?
+    assert (try bvh.refit(LAYERS, [0u32, 1, 2, 3, 4, 5])).err() == .Some(bloodvh.Error.TriangleCountChanged)
+    assert (try bvh.refit(LAYERS, [0u32, 1, 6])).err() == .Some(bloodvh.Error.IndexOutOfRange { at: 2 })
+    assert bvh.raycast(down(0.25, 0.25)).is_some()
+}
+
+test "an empty mesh is always a miss" {
+    let none: Vec<f32> = []
+    let bvh = bloodvh.Bvh.build(none, [])?
+    assert bvh.raycast(down(0.0, 0.0)).is_none()
+    assert bvh.closest_point(math.Vec3.ZERO).is_none()
+    assert bvh.bounds().is_empty()
+    bvh.refit(none, [])?
+}
+
+test "screen_ray points where the camera sees" {
+    let view = math.Mat4.look_at_rh(math.Vec3.new(0.25, 0.25, 4.0), math.Vec3.new(0.25, 0.25, 0.0), math.Vec3.Y)
+    let camera = math.Mat4.perspective_rh_zo(1.0, 1.5, 1.0, 100.0).mul(view)
+    let inverse = camera.try_inverse() ?? math.Mat4.IDENTITY
+    let ray = bloodvh.screen_ray(inverse, 0.0, 0.0)
+    assert layers([3, 4, 5])?.raycast(ray) is .Some(hit) && ray.at(hit.t).distance(math.Vec3.new(0.25, 0.25, 0.0)) < 0.001
+    // The top right of the screen is up and to the right.
+    let corner = bloodvh.screen_ray(inverse, 1.0, 1.0)
+    assert corner.dir.x > 0.0 && corner.dir.y > 0.0 && corner.dir.z < 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ask_everything(bvh: bloodvh.Bvh) -> bool {
+    let hits: u64 = 0
+    bvh.for_each_hit(down(0.25, 0.25)) { _ => hits += 1 }
+    hits == 2 && bvh.raycast(down(0.25, 0.25)).is_some() && bvh.occluded(down(0.25, 0.25)) && bvh.closest_point(math.Vec3.ZERO).is_some()
+}
+
+test "queries never allocate" {
+    let bvh = layers([0, 1, 2, 3, 4, 5])?
+    assert ask_everything(bvh)
+}

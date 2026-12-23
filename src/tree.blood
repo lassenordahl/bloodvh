@@ -1,0 +1,238 @@
+/// How the tree is laid out, built and refitted.
+namespace bloodvh
+
+// Stop splitting at this many triangles, or when splitting would cost more than it saves.
+priv const LEAF: u64 = 4
+priv const BINS: u64 = 16
+// Past this depth, splits halve the triangles, so 2^32 of them still fit in `Stack`.
+priv const DEEP: u64 = 30
+
+@repr(C)
+@derive(Copy)
+priv struct Node {
+    lo: math.Vec3
+    // Leaf: its first slot. Branch: its left child; the right child comes next.
+    first: u32
+    hi: math.Vec3
+    // Triangles in a leaf; 0 marks a branch.
+    count: u32
+}
+
+@inline(always)
+priv fn box_of(n: Node) -> math.Aabb { math.Aabb.new(n.lo, n.hi) }
+
+@repr(C)
+@derive(Copy)
+priv struct Tri { a: math.Vec3, b: math.Vec3, c: math.Vec3 }
+
+priv fn hull(t: Tri) -> math.Aabb { math.Aabb.EMPTY.expand(t.a).expand(t.b).expand(t.c) }
+
+// Nodes still to visit, each with how far away it is.
+priv struct Stack {
+    nodes: [u32; 64] = [0u32; 64]
+    far: [f64; 64] = [0.0f64; 64]
+    len: u64 = 0
+}
+
+@inline(always)
+priv fn push(mut s: Stack, node: u64, far: f64) {
+    s.nodes[s.len] = node.to_u32()
+    s.far[s.len] = far
+    s.len += 1
+}
+
+// The next node no farther than `limit`.
+@inline(always)
+priv fn pop(mut s: Stack, limit: f64) -> Option<u64> {
+    while s.len > 0 {
+        s.len -= 1
+        if s.far[s.len] <= limit { return .Some(s.nodes[s.len].to_u64()) }
+    }
+    .None
+}
+
+priv fn load(positions: [f32], indices: [u32]) -> Vec<Tri> fails { Error } {
+    if positions.len() % 3 != 0 { fail .IncompleteVertex }
+    if indices.len() % 3 != 0 { fail .IncompleteTriangle }
+    let vertices = positions.len() / 3
+    for at in 0..indices.len() {
+        if indices[at].to_u64() >= vertices { fail .IndexOutOfRange { at } }
+    }
+    [Tri {
+        a: corner(positions, indices[tri * 3])
+        b: corner(positions, indices[tri * 3 + 1])
+        c: corner(positions, indices[tri * 3 + 2])
+    } for tri in 0..indices.len() / 3]
+}
+
+@inline(always)
+priv fn corner(positions: [f32], index: u32) -> math.Vec3 {
+    let at = index.to_u64() * 3
+    math.Vec3.new(positions[at], positions[at + 1], positions[at + 2])
+}
+
+// A triangle while the tree is being built: its box and its number.
+@derive(Copy)
+priv struct Item { box: math.Aabb, id: u32 }
+
+@derive(Copy)
+priv struct Split { axis: u64, bin: u64, cost: f32 }
+
+@derive(Copy)
+priv struct Job { node: u64, first: u64, count: u64, depth: u64 }
+
+@derive(Copy)
+priv struct Bin { box: math.Aabb = math.Aabb.EMPTY, count: u64 = 0 }
+
+// Decides the tree's shape: its nodes, and which triangle goes in each slot.
+priv fn plan(tris: [Tri]) -> (Vec<Node>, Vec<u32>) {
+    let nodes: Vec<Node> = Vec.with_capacity(tris.len())
+    if tris.is_empty() { return (nodes, []) }
+    let items = [Item { box: hull(tris[i]), id: i.to_u32() } for i in 0..tris.len()]
+    nodes.push(Node { lo: math.Vec3.ZERO, first: 0, hi: math.Vec3.ZERO, count: 0 })
+    let jobs: Vec<Job> = [Job { node: 0, first: 0, count: tris.len(), depth: 0 }]
+    while !jobs.is_empty() {
+        let job = jobs.pop() ?? Job { node: 0, first: 0, count: 0, depth: 0 }
+        let box = math.Aabb.EMPTY
+        let spread = math.Aabb.EMPTY
+        for slot in job.first..job.first + job.count {
+            let b = items[slot].box
+            let mid = middle(b)
+            box = join(box, b)
+            spread = join(spread, math.Aabb.new(mid, mid))
+        }
+        let left = if job.count <= LEAF { 0u64 } else { divide(mut items, job, box, spread) }
+        if left == 0 {
+            nodes[job.node] = Node { lo: box.min, first: job.first.to_u32(), hi: box.max, count: job.count.to_u32() }
+            continue
+        }
+        let child = nodes.len()
+        nodes[job.node] = Node { lo: box.min, first: child.to_u32(), hi: box.max, count: 0 }
+        nodes.push(nodes[job.node])
+        nodes.push(nodes[job.node])
+        jobs.push(Job { node: child + 1, first: job.first + left, count: job.count - left, depth: job.depth + 1 })
+        jobs.push(Job { node: child, first: job.first, count: left, depth: job.depth + 1 })
+    }
+    (nodes, [item.id for item in items])
+}
+
+// Reorders the job's items into two groups and returns the first group's size, or 0 to stop.
+priv fn divide(mut items: Vec<Item>, job: Job, box: math.Aabb, spread: math.Aabb) -> u64 {
+    if job.depth < DEEP {
+        let split = best_split(items, job, spread)
+        // One triangle test costs about as much as one box test.
+        if split.cost < std.f32.INFINITY {
+            let keep = job.count.to_f32() * area(box)
+            if job.count <= LEAF * 4 && split.cost + area(box) >= keep { return 0 }
+            let low = axis_of(spread.min, split.axis)
+            let scale = BINS.to_f32() / (axis_of(spread.max, split.axis) - low)
+            let i = job.first
+            let j = job.first + job.count
+            while i < j {
+                if bin_of(axis_of(middle(items[i].box), split.axis), low, scale) <= split.bin { i += 1 } else {
+                    j -= 1
+                    let swap = items[i]
+                    items[i] = items[j]
+                    items[j] = swap
+                }
+            }
+            return i - job.first
+        }
+    }
+    // Every middle is in the same place, or the tree is too deep: halve by count.
+    job.count / 2
+}
+
+// Tries cutting each axis at evenly spaced planes. Cost is triangles times surface area, which
+// is how likely a ray is to have to test them (the "surface area heuristic").
+priv fn best_split(items: [Item], job: Job, spread: math.Aabb) -> Split {
+    let best = Split { axis: 0, bin: 0, cost: std.f32.INFINITY }
+    let size = spread.max.sub(spread.min)
+    let scale = math.Vec3.new(BINS.to_f32() / size.x, BINS.to_f32() / size.y, BINS.to_f32() / size.z)
+    // One row of bins per axis.
+    let bins: [Bin; 48] = [Bin {}; 48]
+    for slot in job.first..job.first + job.count {
+        let box = items[slot].box
+        let mid = middle(box)
+        drop_in(mut bins, bin_of(mid.x, spread.min.x, scale.x), box)
+        drop_in(mut bins, BINS + bin_of(mid.y, spread.min.y, scale.y), box)
+        drop_in(mut bins, BINS * 2 + bin_of(mid.z, spread.min.z, scale.z), box)
+    }
+    for axis in 0..3 {
+        let width = axis_of(size, axis)
+        if !(width > 0.0) || !std.f32.is_finite(width) || !std.f32.is_finite(axis_of(scale, axis)) { continue }
+        let row = axis * BINS
+        let right_cost: [f32; 16] = [0.0f32; 16]
+        let side = Bin {}
+        for back in 1..BINS {
+            let b = BINS - back
+            side = Bin { box: join(side.box, bins[row + b].box), count: side.count + bins[row + b].count }
+            right_cost[b] = side.count.to_f32() * area(side.box)
+        }
+        side = Bin {}
+        for b in 0..BINS - 1 {
+            side = Bin { box: join(side.box, bins[row + b].box), count: side.count + bins[row + b].count }
+            if side.count == 0 || side.count == job.count { continue }
+            let cost = side.count.to_f32() * area(side.box) + right_cost[b + 1]
+            if cost < best.cost { best = Split { axis, bin: b, cost } }
+        }
+    }
+    best
+}
+
+@inline(always)
+priv fn drop_in(mut bins: [Bin; 48], at: u64, box: math.Aabb) {
+    bins[at].box = join(bins[at].box, box)
+    bins[at].count += 1
+}
+
+@inline(always)
+priv fn middle(b: math.Aabb) -> math.Vec3 { b.min.add(b.max).scale(0.5) }
+
+@inline(always)
+priv fn bin_of(x: f32, low: f32, scale: f32) -> u64 {
+    let b = (x - low) * scale
+    // Written so that NaN, from an axis with no width, lands in bin 0.
+    if b > 0.0 { if b < 15.0 { b.to_u64() } else { 15 } } else { 0 }
+}
+
+@inline(always)
+priv fn axis_of(v: math.Vec3, axis: u64) -> f32 { if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z } }
+
+// `EMPTY` joins to nothing: its infinities lose every comparison.
+@inline(always)
+priv fn join(a: math.Aabb, b: math.Aabb) -> math.Aabb { math.Aabb.new(lesser(a.min, b.min), greater(a.max, b.max)) }
+
+@inline(always)
+priv fn lesser(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(if b.x < a.x { b.x } else { a.x }, if b.y < a.y { b.y } else { a.y }, if b.z < a.z { b.z } else { a.z })
+}
+
+@inline(always)
+priv fn greater(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(if b.x > a.x { b.x } else { a.x }, if b.y > a.y { b.y } else { a.y }, if b.z > a.z { b.z } else { a.z })
+}
+
+// Half the surface area; only ratios matter.
+@inline(always)
+priv fn area(b: math.Aabb) -> f32 {
+    let d = b.max.sub(b.min)
+    if d.x >= 0.0 { d.x * d.y + d.y * d.z + d.z * d.x } else { 0.0 }
+}
+
+// Children come after their parents, so walking backwards sees them first.
+priv fn refit_nodes(mut bvh: Bvh) {
+    for back in 1..=bvh.nodes.len() {
+        let at = bvh.nodes.len() - back
+        let node = bvh.nodes[at]
+        let box = math.Aabb.EMPTY
+        if node.count > 0 {
+            for slot in node.first.to_u64()..node.first.to_u64() + node.count.to_u64() { box = join(box, hull(bvh.tris[slot])) }
+        } else {
+            let left = node.first.to_u64()
+            box = join(box_of(bvh.nodes[left]), box_of(bvh.nodes[left + 1]))
+        }
+        bvh.nodes[at].lo = box.min
+        bvh.nodes[at].hi = box.max
+    }
+}
