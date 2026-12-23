@@ -10,87 +10,59 @@ priv const DEEP: u64 = 30
 @repr(C)
 @derive(Copy)
 priv struct Node {
-    lo: math.Vec3
+    priv lo: math.Vec3
     // Leaf: its first slot. Branch: its left child; the right child comes next.
-    first: u32
-    hi: math.Vec3
-    // Triangles in a leaf; 0 marks a branch.
-    count: u32
+    priv first: u32
+    priv hi: math.Vec3
+    // Slots in a leaf; 0 marks a branch.
+    priv count: u32
 }
+
+@inline(always)
+priv fn first_of(n: Node) -> u64 { n.first.to_u64() }
+
+@inline(always)
+priv fn end_of(n: Node) -> u64 { n.first.to_u64() + n.count.to_u64() }
 
 @inline(always)
 priv fn box_of(n: Node) -> math.Aabb { math.Aabb.new(n.lo, n.hi) }
 
-@repr(C)
-@derive(Copy)
-priv struct Tri { a: math.Vec3, b: math.Vec3, c: math.Vec3 }
-
-priv fn hull(t: Tri) -> math.Aabb { math.Aabb.EMPTY.expand(t.a).expand(t.b).expand(t.c) }
-
-// Nodes still to visit, each with how far away it is.
-priv struct Stack {
-    nodes: [u32; 64] = [0u32; 64]
-    far: [f64; 64] = [0.0f64; 64]
-    len: u64 = 0
-}
-
-@inline(always)
-priv fn push(mut s: Stack, node: u64, far: f64) {
-    s.nodes[s.len] = node.to_u32()
-    s.far[s.len] = far
-    s.len += 1
-}
-
-// The next node no farther than `limit`.
-@inline(always)
-priv fn pop(mut s: Stack, limit: f64) -> Option<u64> {
-    while s.len > 0 {
-        s.len -= 1
-        if s.far[s.len] <= limit { return .Some(s.nodes[s.len].to_u64()) }
-    }
-    .None
-}
-
-priv fn load(positions: [f32], indices: [u32]) -> Vec<Tri> fails { Error } {
-    if positions.len() % 3 != 0 { fail .IncompleteVertex }
+// Refuses bad buffers before anything is read from them.
+priv fn inspect(positions: [math.Vec3], indices: [u32]) -> u32 fails { Error } {
     if indices.len() % 3 != 0 { fail .IncompleteTriangle }
-    let vertices = positions.len() / 3
+    if indices.len() / 3 > std.u32.MAX.to_u64() { fail .TooManyTriangles }
     for at in 0..indices.len() {
-        if indices[at].to_u64() >= vertices { fail .IndexOutOfRange { at } }
+        if indices[at].to_u64() >= positions.len() { fail .IndexOutOfRange { at } }
     }
-    [Tri {
-        a: corner(positions, indices[tri * 3])
-        b: corner(positions, indices[tri * 3 + 1])
-        c: corner(positions, indices[tri * 3 + 2])
-    } for tri in 0..indices.len() / 3]
+    (indices.len() / 3).to_u32()
 }
 
 @inline(always)
-priv fn corner(positions: [f32], index: u32) -> math.Vec3 {
-    let at = index.to_u64() * 3
-    math.Vec3.new(positions[at], positions[at + 1], positions[at + 2])
+priv fn corners(positions: [math.Vec3], indices: [u32], triangle: u32) -> Triangle {
+    let at = triangle.to_u64() * 3
+    Triangle { a: positions[indices[at].to_u64()], b: positions[indices[at + 1].to_u64()], c: positions[indices[at + 2].to_u64()] }
 }
 
-// A triangle while the tree is being built: its box and its number.
+// Something to put in the tree while it's being built: its box and its number.
 @derive(Copy)
-priv struct Item { box: math.Aabb, id: u32 }
+priv struct Item { priv box: math.Aabb, priv id: u32 }
 
 @derive(Copy)
-priv struct Split { axis: u64, bin: u64, cost: f32 }
+priv struct Split { priv axis: u64, priv bin: u64, priv cost: f32 }
 
 @derive(Copy)
-priv struct Job { node: u64, first: u64, count: u64, depth: u64 }
+priv struct Job { priv node: u64, priv first: u64, priv count: u64, priv depth: u64 }
 
 @derive(Copy)
-priv struct Bin { box: math.Aabb = math.Aabb.EMPTY, count: u64 = 0 }
+priv struct Bin { priv box: math.Aabb = math.Aabb.EMPTY, priv count: u64 = 0 }
 
-// Decides the tree's shape: its nodes, and which triangle goes in each slot.
-priv fn plan(tris: [Tri]) -> (Vec<Node>, Vec<u32>) {
-    let nodes: Vec<Node> = Vec.with_capacity(tris.len())
-    if tris.is_empty() { return (nodes, []) }
-    let items = [Item { box: hull(tris[i]), id: i.to_u32() } for i in 0..tris.len()]
+// Decides the tree's shape: its nodes, and which box goes in each slot.
+priv fn plan(boxes: [math.Aabb]) -> (Vec<Node>, Vec<u32>) {
+    let nodes: Vec<Node> = Vec.with_capacity(boxes.len())
+    if boxes.is_empty() { return (nodes, []) }
+    let items = [Item { box: boxes[i], id: i.to_u32() } for i in 0..boxes.len()]
     nodes.push(Node { lo: math.Vec3.ZERO, first: 0, hi: math.Vec3.ZERO, count: 0 })
-    let jobs: Vec<Job> = [Job { node: 0, first: 0, count: tris.len(), depth: 0 }]
+    let jobs: Vec<Job> = [Job { node: 0, first: 0, count: boxes.len(), depth: 0 }]
     while !jobs.is_empty() {
         let job = jobs.pop() ?? Job { node: 0, first: 0, count: 0, depth: 0 }
         let box = math.Aabb.EMPTY
@@ -220,19 +192,21 @@ priv fn area(b: math.Aabb) -> f32 {
     if d.x >= 0.0 { d.x * d.y + d.y * d.z + d.z * d.x } else { 0.0 }
 }
 
-// Children come after their parents, so walking backwards sees them first.
-priv fn refit_nodes(mut bvh: Bvh) {
-    for back in 1..=bvh.nodes.len() {
-        let at = bvh.nodes.len() - back
-        let node = bvh.nodes[at]
+// Children come after their parents, so walking backwards sees them first. `leaf` gives the box
+// of what's in a slot.
+@inline(always)
+priv fn refit_nodes(mut nodes: Vec<Node>, leaf: u64 -> math.Aabb) {
+    for back in 1..=nodes.len() {
+        let at = nodes.len() - back
+        let node = nodes[at]
         let box = math.Aabb.EMPTY
         if node.count > 0 {
-            for slot in node.first.to_u64()..node.first.to_u64() + node.count.to_u64() { box = join(box, hull(bvh.tris[slot])) }
+            for slot in first_of(node)..end_of(node) { box = join(box, leaf(slot)) }
         } else {
             let left = node.first.to_u64()
-            box = join(box_of(bvh.nodes[left]), box_of(bvh.nodes[left + 1]))
+            box = join(box_of(nodes[left]), box_of(nodes[left + 1]))
         }
-        bvh.nodes[at].lo = box.min
-        bvh.nodes[at].hi = box.max
+        nodes[at].lo = box.min
+        nodes[at].hi = box.max
     }
 }

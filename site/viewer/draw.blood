@@ -253,7 +253,10 @@ priv fn draw_sight(s: Scene, mut out: [u8]) {
 priv fn draw_hits(s: Scene, mut out: [u8]) {
     let ray = across(s)
     line(s, mut out, ray.origin, ray.at(1.0), 0.8, 1)
-    s.bvh.for_each_hit(ray, bloodvh.RayOptions { max_t: 1.0 }) { hit => draw_dot(s, mut out, ray.at(hit.t), 9) }
+    s.bvh.for_each_hit(ray, bloodvh.RayOptions { max_t: 1.0 }) { hit =>
+        draw_dot(s, mut out, ray.at(hit.t), 9)
+        .Continue
+    }
 }
 
 // The triangle under the pointer, and which way it faces.
@@ -268,8 +271,7 @@ priv fn draw_picked(s: Scene, mut out: [u8]) {
 }
 
 priv fn corner(s: Scene, triangle: u32, which: u64) -> math.Vec3 {
-    let at = s.artery.indices[triangle.to_u64() * 3 + which].to_u64() * 3
-    math.Vec3.new(s.positions[at], s.positions[at + 1], s.positions[at + 2])
+    s.positions[s.artery.indices[triangle.to_u64() * 3 + which].to_u64()]
 }
 
 // The point, and once the ball touches the mesh, where.

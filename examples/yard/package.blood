@@ -1,0 +1,7 @@
+/// A scene of several meshes: click to select one, and drop a ball on the rest.
+Package {
+    name: "yard"
+    src: "."
+    entry: "yard.main"
+    deps: [Dep { name: "bloodvh" }, Dep { name: "math", source: .Blood }]
+}

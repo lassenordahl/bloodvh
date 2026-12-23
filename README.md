@@ -1,6 +1,7 @@
 # bloodvh
 
-A mesh BVH library written in [Blood](https://blood-lang.org), with fast raycasts and closest points.
+A mesh BVH library written in [Blood](https://blood-lang.org), with fast raycasts, closest points
+and collision tests.
 Use it for mouse picking, collision, line of sight and measuring distances. It's a bounding
 volume hierarchy (BVH): a tree of boxes that lets a query skip almost every triangle.
 
@@ -21,7 +22,10 @@ namespace pick
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, bloodvh.Error } {
     // A square made of two triangles, lying flat at height 0.
-    let positions = [0.0f32, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 0.0, 4.0, 0.0, 0.0, 4.0]
+    let positions = [
+        math.Vec3.new(0.0, 0.0, 0.0), math.Vec3.new(4.0, 0.0, 0.0)
+        math.Vec3.new(4.0, 0.0, 4.0), math.Vec3.new(0.0, 0.0, 4.0)
+    ]
     let indices = [0u32, 2, 1, 0, 3, 2]
     let bvh = bloodvh.Bvh.build(positions, indices)?
 
@@ -39,21 +43,48 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, bloodvh.Error } {
 | To | Call |
 |---|---|
 | Build the tree | `Bvh.build(positions, indices)?` |
+| Build it from any other layout | `Bvh.build_with(count) { triangle => ... }` |
+| Update after vertices move | `bvh.refit(positions, indices)?` |
 | Find what a ray hits first | `bvh.raycast(ray)` |
+| The same, but skip some hits | `bvh.raycast_where(ray) { hit => ... }` |
 | Ask if anything is in the way | `bvh.occluded(ray, bloodvh.RayOptions { max_t: 0.999 })` |
 | Visit everything a ray hits | `bvh.for_each_hit(ray) { hit => ... }` |
 | Find the nearest point on the mesh | `bvh.closest_point(point, max_distance)` |
-| Update after vertices move | `bvh.refit(positions, indices)?` |
+| Visit every triangle a ball or box touches | `bvh.for_each_in_sphere(center, radius) { c => ... }`, `bvh.for_each_in_box(box) { id, triangle => ... }` |
+| Visit where two meshes touch | `bvh.for_each_touching(other, placed) { mine, theirs => ... }` |
+| Save a built tree and load it again | `bvh.to_bytes()`, `Bvh.from_bytes(bytes, positions, indices)?` |
 | Turn a screen position into a ray | `bloodvh.screen_ray(inverse_view_projection, x, y)` |
+
+### Many meshes
+
+`Scene.build(meshes, instances)?` places meshes in a world, each as often as you like. It has
+`raycast`, `occluded`, `closest_point` and `for_each_in_sphere`, and says which instance it found.
+When things move, call `set_instances`, every frame if you need to.
+[`examples/yard`](https://github.com/lassenordahl/bloodvh/blob/main/examples/yard/main.blood) uses
+one to click on objects and bounce a ball off them.
+
+### Your own queries
+
+- `bvh.search(overlaps) { id, triangle => ... }` looks for any shape: you say which boxes to open,
+  then test the triangles in them. Its docs show a capsule.
+- `bvh.nearest_by(to_box) { triangle => ... }` finds the nearest by any distance you like.
+- `Triangle` has the tests to use inside them, such as `closest_to_segment` and `touches_box`.
+- `BoxBvh` is the same tree over boxes, for objects, points or particles. Its `for_each_pair` finds
+  everything that might be colliding.
 
 ## Good to know
 
-- `positions` is `x, y, z` for each vertex, and `indices` is three vertex numbers for each triangle.
+- `positions` is a `math.Vec3` for each vertex, and `indices` is three vertex numbers for each triangle.
 - The tree keeps its own copy of the triangles. Your buffers aren't borrowed, changed or reordered.
   After you move vertices, answers are out of date until you call `refit`.
 - Rays are in the mesh's own space. `t` counts in multiples of `ray.dir`, which can be any length.
 - Rays hit both sides of a triangle, unless you set `RayOptions { only: .Some(.Front) }`.
-- Only `build` and `refit` can fail. Queries can't, and they never allocate memory.
+- Only building, refitting, loading and placing can fail. Queries can't, and they never allocate memory.
+- For a ray that starts on the mesh, set a small `min_t` so it doesn't hit where it starts.
+- Callbacks that visit things return `.Continue` or `.Stop`.
+- Overlap tests are about the surface: a ball wholly inside a closed mesh touches nothing.
+- A ray through a shared edge hits both triangles, so don't count hits to tell if a point is inside.
+- A triangle with a NaN or infinite corner is never found.
 - Ties go to the lowest triangle number, so the same question always gets the same answer.
 
 ## Speed

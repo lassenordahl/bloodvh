@@ -41,7 +41,7 @@ priv fn join_cell(mut indices: Vec<u32>, start: u64) {
     }
 }
 
-priv fn push_cell(mut positions: Vec<f32>, cell: Cell, time: f32) {
+priv fn push_cell(mut positions: Vec<math.Vec3>, cell: Cell, time: f32) {
     // It tumbles and drifts.
     let spin = math.Mat4.from_rotation_x(cell.phase * 1.9 + time * 0.35).mul(math.Mat4.from_rotation_y(cell.phase * 3.1 + time * 0.23))
     let drift = math.Vec3.new(0.22 * std.f32.sin(time * 0.5 + cell.phase), 0.25 * std.f32.sin(time * 0.7 + cell.phase * 2.0), 0.0)
@@ -54,9 +54,7 @@ priv fn push_cell(mut positions: Vec<f32>, cell: Cell, time: f32) {
         for side in 0..CELL_SIDES {
             let (sin, cos) = std.f32.sin_cos(std.f32.TAU * side.to_f32() / CELL_SIDES.to_f32())
             let p = middle.add(spin.mul_vec4(math.Vec3.new(cos * out, height, sin * out).scale(cell.radius).extend(0.0)).truncate())
-            positions.push(p.x)
-            positions.push(p.y)
-            positions.push(p.z)
+            positions.push(p)
         }
     }
 }

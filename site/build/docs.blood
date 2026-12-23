@@ -26,7 +26,9 @@ priv fn menu(docs: str) -> str {
     for part in sections(docs) {
         let name = heading(part)
         let kind = if part.starts_with("### ") { " class=\"entry\"" } else { "" }
-        out.push("<a$kind href=\"#${std.text.ascii_lower_str(name).replace(".", "").replace(" ", "-")}\">${name.replace("Bvh.", "")}</a>\n")
+        // The main type goes without saying; `BoxBvh` and the others don't.
+        let label = if name.starts_with("Bvh.") { name[4..name.len()].clone() } else { name.clone() }
+        out.push("<a$kind href=\"#${std.text.ascii_lower_str(name).replace(".", "").replace(" ", "-")}\">$label</a>\n")
     }
     out
 }

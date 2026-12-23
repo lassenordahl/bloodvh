@@ -44,14 +44,14 @@ pub fn drift(bvh: bloodvh.Bvh, mut cell: Cell, seconds: f32) {
 // Send a pulse along the artery, then catch the tree up.
 pub fn beat(
     mut bvh: bloodvh.Bvh,
-    rest: [f32],
+    rest: [math.Vec3],
     indices: [u32],
     time: f32,
 ) fails { bloodvh.Error } {
     let moved = rest.to_vec()
-    for vertex in 0..rest.len() / 3 {
-        let pulse = std.f32.sin(rest[vertex * 3] - time * 3.0)
-        moved[vertex * 3 + 1] *= 1.0 + 0.2 * pulse.max(0.0)
+    for vertex in 0..rest.len() {
+        let pulse = std.f32.sin(rest[vertex].x - time * 3.0)
+        moved[vertex].y *= 1.0 + 0.2 * pulse.max(0.0)
     }
     bvh.refit(moved, indices)?
 }
@@ -61,7 +61,7 @@ pub struct Cell { pub at: math.Vec3, pub speed: math.Vec3, pub radius: f32 }
 
 test "the front page's code does what it says" {
     // A wall at z = 0, facing +z.
-    let positions = [-9.0f32, -9.0, 0.0, 9.0, -9.0, 0.0, 0.0, 9.0, 0.0]
+    let positions = [math.Vec3.new(-9.0, -9.0, 0.0), math.Vec3.new(9.0, -9.0, 0.0), math.Vec3.new(0.0, 9.0, 0.0)]
     let indices = [0u32, 1, 2]
     let bvh = bloodvh.Bvh.build(positions, indices)?
 

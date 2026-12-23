@@ -1,0 +1,226 @@
+/// Ways to walk the tree. Every query is one of these with its own test at the leaves.
+namespace bloodvh
+
+priv const MISS: f32 = std.f32.INFINITY
+// Box distances are rounded, so widen each box by a few steps rather than lose a hit on its edge.
+priv const SLACK: f32 = 1.0000005
+
+// Nodes still to visit, each with how far away it is.
+priv struct Stack {
+    priv nodes: [u32; 64] = [0u32; 64]
+    priv far: [f64; 64] = [0.0f64; 64]
+    priv len: u64 = 0
+}
+
+@inline(always)
+priv fn push(mut s: Stack, node: u64, far: f64) {
+    s.nodes[s.len] = node.to_u32()
+    s.far[s.len] = far
+    s.len += 1
+}
+
+// The next node no farther than `limit`.
+@inline(always)
+priv fn pop(mut s: Stack, limit: f64) -> Option<u64> {
+    while s.len > 0 {
+        s.len -= 1
+        if s.far[s.len] <= limit { return .Some(s.nodes[s.len].to_u64()) }
+    }
+    .None
+}
+
+// A ray, prepared for testing against many boxes. Only the part from `start` on counts.
+@derive(Copy)
+priv struct Slabs { priv origin: math.Vec3, priv inverse: math.Vec3, priv start: f32 }
+
+priv fn slabs_of(ray: math.Ray, start: f32) -> Slabs {
+    Slabs {
+        origin: ray.origin
+        inverse: math.Vec3.new(1.0 / ray.dir.x, 1.0 / ray.dir.y, 1.0 / ray.dir.z)
+        start: if start > 0.0 { start } else { 0.0 }
+    }
+}
+
+// How far along the ray the box starts, or `MISS`. Never farther than anything inside it.
+@inline(always)
+priv fn enter(s: Slabs, lo: math.Vec3, hi: math.Vec3) -> f32 {
+    let t0 = s.start
+    let t1 = std.f32.INFINITY
+    slab(s.origin.x, s.inverse.x, lo.x, hi.x, mut t0, mut t1)
+    slab(s.origin.y, s.inverse.y, lo.y, hi.y, mut t0, mut t1)
+    slab(s.origin.z, s.inverse.z, lo.z, hi.z, mut t0, mut t1)
+    if t0 <= t1 * SLACK { t0 / SLACK } else { MISS }
+}
+
+// A ray lying exactly on a face gives NaN, which loses both comparisons and so rules nothing out.
+@inline(always)
+priv fn slab(origin: f32, inverse: f32, lo: f32, hi: f32, mut t0: f32, mut t1: f32) {
+    let a = (lo - origin) * inverse
+    let b = (hi - origin) * inverse
+    let near = if inverse < 0.0 { b } else { a }
+    let far = if inverse < 0.0 { a } else { b }
+    if near > t0 { t0 = near }
+    if far < t1 { t1 = far }
+}
+
+// Calls `f` for each slot whose leaf the ray reaches no farther than `limit`, nearer boxes first.
+// Lowering `limit` skips everything beyond it; below zero stops the walk.
+@inline(always)
+priv fn walk_ray(nodes: [Node], slabs: Slabs, max: f32, f: (u64, mut f32) -> () fails E) fails E {
+    if nodes.is_empty() { return }
+    let limit = max
+    let stack = Stack {}
+    push(mut stack, 0, enter(slabs, nodes[0].lo, nodes[0].hi).to_f64())
+    while pop(mut stack, limit.to_f64()) is .Some(top) {
+        let at = top
+        while true {
+            let node = nodes[at]
+            if node.count > 0 {
+                for slot in first_of(node)..end_of(node) { f(slot, mut limit)? }
+                break
+            }
+            let left = first_of(node)
+            let l = enter(slabs, nodes[left].lo, nodes[left].hi)
+            let r = enter(slabs, nodes[left + 1].lo, nodes[left + 1].hi)
+            let near = if r < l { left + 1 } else { left }
+            let far = if r < l { left } else { left + 1 }
+            if l.max(r) <= limit && l.max(r) != MISS { push(mut stack, far, l.max(r).to_f64()) }
+            if !(l.min(r) <= limit) || l.min(r) == MISS { break }
+            at = near
+        }
+    }
+}
+
+// Calls `f` for each slot whose leaf is no farther than `limit`, nearer boxes first. `gap` must
+// never be more than the distance to anything in the box. Lowering `limit` skips what's beyond it.
+@inline(always)
+priv fn walk_near(nodes: [Node], max: f64, gap: math.Aabb -> f64 fails E, f: (u64, mut f64) -> () fails E) fails E {
+    if nodes.is_empty() || box_of(nodes[0]).is_empty() { return }
+    let limit = max
+    let stack = Stack {}
+    push(mut stack, 0, 0.0)
+    while pop(mut stack, limit) is .Some(at) {
+        let node = nodes[at]
+        if node.count > 0 {
+            for slot in first_of(node)..end_of(node) { f(slot, mut limit)? }
+            continue
+        }
+        let left = first_of(node)
+        // `pop` drops NaN.
+        let gaps: [f64; 2] = [std.f64.NAN; 2]
+        for i in 0..2 {
+            let box = box_of(nodes[left + i])
+            if !box.is_empty() { gaps[i] = gap(box)? }
+        }
+        let near: u64 = if gaps[0] <= gaps[1] { 0 } else { 1 }
+        push(mut stack, left + 1 - near, gaps[1 - near])
+        push(mut stack, left + near, gaps[near])
+    }
+}
+
+// Calls `f` for each slot in the boxes that `open` accepts, until it says to stop.
+@inline(always)
+priv fn walk(nodes: [Node], open: math.Aabb -> bool fails E, f: u64 -> Next fails E) fails E {
+    if nodes.is_empty() { return }
+    let stack = Stack {}
+    push(mut stack, 0, 0.0)
+    while pop(mut stack, 0.0) is .Some(at) {
+        let node = nodes[at]
+        let box = box_of(node)
+        if box.is_empty() || !open(box)? { continue }
+        if node.count > 0 {
+            for slot in first_of(node)..end_of(node) { if f(slot)? == Next.Stop { return } }
+            continue
+        }
+        push(mut stack, first_of(node) + 1, 0.0)
+        push(mut stack, first_of(node), 0.0)
+    }
+}
+
+// Pairs of nodes still to visit. Each step goes one level down one tree and leaves one pair
+// behind, so two trees' depths are enough.
+priv struct PairStack {
+    priv a: [u32; 128] = [0u32; 128]
+    priv b: [u32; 128] = [0u32; 128]
+    priv len: u64 = 0
+}
+
+@inline(always)
+priv fn push_pair(mut s: PairStack, a: u64, b: u64) {
+    s.a[s.len] = a.to_u32()
+    s.b[s.len] = b.to_u32()
+    s.len += 1
+}
+
+// Calls `f` with each pair of slots whose leaves overlap, until it says to stop. `place` puts a
+// box of `b` among `a`'s.
+@inline(always)
+priv fn walk_pairs(a: [Node], b: [Node], place: math.Aabb -> math.Aabb, f: (u64, u64) -> Next fails E) fails E {
+    if a.is_empty() || b.is_empty() { return }
+    let stack = PairStack {}
+    push_pair(mut stack, 0, 0)
+    while stack.len > 0 {
+        stack.len -= 1
+        let i = stack.a[stack.len].to_u64()
+        let j = stack.b[stack.len].to_u64()
+        let m = a[i]
+        let n = b[j]
+        let there = box_of(n)
+        if there.is_empty() { continue }
+        let placed = place(there)
+        if !box_of(m).intersects(placed) { continue }
+        if m.count > 0 && n.count > 0 {
+            for p in first_of(m)..end_of(m) {
+                for q in first_of(n)..end_of(n) { if f(p, q)? == Next.Stop { return } }
+            }
+        } else if n.count > 0 || (m.count == 0 && area(box_of(m)) >= area(placed)) {
+            push_pair(mut stack, first_of(m) + 1, j)
+            push_pair(mut stack, first_of(m), j)
+        } else {
+            push_pair(mut stack, i, first_of(n) + 1)
+            push_pair(mut stack, i, first_of(n))
+        }
+    }
+}
+
+// Squared distance from a point to the box, 0 inside. Never more than to anything in the box.
+@inline(always)
+priv fn gap_sq(box: math.Aabb, p: math.Vec3) -> f64 {
+    let x = outside(p.x, box.min.x, box.max.x)
+    let y = outside(p.y, box.min.y, box.max.y)
+    let z = outside(p.z, box.min.z, box.max.z)
+    (x * x + y * y + z * z) * 0.999999999999
+}
+
+@inline(always)
+priv fn outside(p: f32, lo: f32, hi: f32) -> f64 {
+    if p < lo { lo.to_f64() - p.to_f64() } else if p > hi { p.to_f64() - hi.to_f64() } else { 0.0 }
+}
+
+// The box around `box` once it's moved, a little larger so that rounding never loses a corner.
+priv fn placed_box(box: math.Aabb, place: math.Transform) -> math.Aabb {
+    let (lx, hx) = placed_axis(box, place.x_axis.x, place.y_axis.x, place.z_axis.x, place.translation.x)
+    let (ly, hy) = placed_axis(box, place.x_axis.y, place.y_axis.y, place.z_axis.y, place.translation.y)
+    let (lz, hz) = placed_axis(box, place.x_axis.z, place.y_axis.z, place.z_axis.z, place.translation.z)
+    math.Aabb.new(math.Vec3.new(lx, ly, lz), math.Vec3.new(hx, hy, hz))
+}
+
+@inline(always)
+priv fn placed_axis(box: math.Aabb, x: f32, y: f32, z: f32, shift: f32) -> (f32, f32) {
+    let x0 = x.to_f64() * box.min.x.to_f64()
+    let x1 = x.to_f64() * box.max.x.to_f64()
+    let y0 = y.to_f64() * box.min.y.to_f64()
+    let y1 = y.to_f64() * box.max.y.to_f64()
+    let z0 = z.to_f64() * box.min.z.to_f64()
+    let z1 = z.to_f64() * box.max.z.to_f64()
+    let size = x0.abs().max(x1.abs()) + y0.abs().max(y1.abs()) + z0.abs().max(z1.abs()) + shift.to_f64().abs()
+    let slack = size * 0.000001
+    let low = x0.min(x1) + y0.min(y1) + z0.min(z1) + shift.to_f64() - slack
+    let high = x0.max(x1) + y0.max(y1) + z0.max(z1) + shift.to_f64() + slack
+    (low.to_f32(), high.to_f32())
+}
+
+@inline(always)
+priv fn moved(tri: Triangle, place: math.Transform) -> Triangle {
+    Triangle { a: place.transform_point3(tri.a), b: place.transform_point3(tri.b), c: place.transform_point3(tri.c) }
+}

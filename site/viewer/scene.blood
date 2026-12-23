@@ -13,7 +13,7 @@ priv const TOP_DOWN: math.Vec2 = math.Vec2 { x: 0.0, y: 1.5707964 }
 
 pub struct Scene {
     priv artery: Artery
-    priv positions: Vec<f32>
+    priv positions: Vec<math.Vec3>
     priv bvh: bloodvh.Bvh
     pub show: Show = .Boxes
     // How many levels of the tree's boxes to split into. 0 draws none, and 1 the box around it all.

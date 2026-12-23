@@ -1,0 +1,111 @@
+/// The same tree over boxes, for anything that isn't a triangle: objects, points, lines, particles.
+namespace bloodvh
+
+/// A tree over boxes you number yourself. It knows nothing about what's in them, so its queries
+/// hand you a number and you do the exact test.
+pub struct BoxBvh {
+    priv nodes: Vec<Node>
+    // Boxes in leaf order, and the caller's number for each.
+    priv boxes: Vec<math.Aabb>
+    priv ids: Vec<u32>
+}
+
+/// Where a ray met whatever is in a box.
+@derive(Eq, Show, Copy)
+pub struct BoxHit { pub id: u32, pub t: f32 }
+
+/// Builds a tree over boxes. A box's number is its place in `boxes`. For points, use boxes with
+/// no size. An empty box is kept, but nothing ever finds it. Traps past `u32.MAX` boxes.
+pub fn BoxBvh.build(boxes: [math.Aabb]) -> BoxBvh {
+    let (nodes, ids) = plan(boxes)
+    BoxBvh { nodes, boxes: [boxes[id.to_u64()] for id in ids], ids }
+}
+
+/// Updates the tree after boxes move. Never allocates. If things move far from where they
+/// started, queries slow down; build again when that happens.
+pub fn BoxBvh.refit(mut tree: BoxBvh, boxes: [math.Aabb]) fails { Error } {
+    if boxes.len() != tree.ids.len() { fail .CountChanged }
+    for slot in 0..tree.ids.len() { tree.boxes[slot] = boxes[tree.ids[slot].to_u64()] }
+    refit_nodes(mut tree.nodes) { slot => join(math.Aabb.EMPTY, tree.boxes[slot]) }
+}
+
+/// The box around everything. Empty if there's nothing.
+pub fn BoxBvh.bounds(tree: BoxBvh) -> math.Aabb { root_box(tree.nodes) }
+
+/// How many boxes there are.
+pub fn BoxBvh.box_count(tree: BoxBvh) -> u32 { tree.ids.len().to_u32() }
+
+/// The nearest thing a ray hits, or `.None`. `hit` gets the number of a box the ray enters and the
+/// nearest hit so far. It returns how far along the ray it was hit, or `.None`. Ties go to the
+/// lowest number.
+///
+/// ```blood
+/// let hit = tree.raycast(ray) { id, max_t => balls[id.to_u64()].raycast(ray, max_t) }
+/// ```
+pub fn BoxBvh.raycast(tree: BoxBvh, ray: math.Ray, max_t: f32 = std.f32.INFINITY, hit: (u32, f32) -> Option<f32> fails E) -> Option<BoxHit> fails E {
+    if !can_hit(ray) { return .None }
+    let best: Option<BoxHit> = .None
+    let slabs = slabs_of(ray, 0.0)
+    walk_ray(tree.nodes, slabs, max_t) { slot, mut limit =>
+        let box = tree.boxes[slot]
+        let start = enter(slabs, box.min, box.max)
+        if start <= limit && start != MISS && !box.is_empty() {
+            let id = tree.ids[slot]
+            if hit(id, limit)? is .Some(t) {
+                let first = if best is .Some(b) { t < b.t || id < b.id } else { true }
+                if t >= 0.0 && t <= limit && first {
+                    limit = t
+                    best = .Some(BoxHit { id, t })
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Calls `visit` with the number of every box that `overlaps` accepts, until it returns `.Stop`.
+/// `overlaps` is also asked about bigger boxes, and must accept any that hold one you want.
+///
+/// ```blood
+/// tree.search({ box => frustum_sees(box) }) { id =>
+///     draw(id)
+///     .Continue
+/// }
+/// ```
+pub fn BoxBvh.search(tree: BoxBvh, overlaps: math.Aabb -> bool fails E, visit: u32 -> Next fails E) fails E {
+    // Once for the tree's own boxes and once for yours.
+    walk(tree.nodes, { box => overlaps(box)? }) { slot =>
+        if !tree.boxes[slot].is_empty() && overlaps(tree.boxes[slot])? { visit(tree.ids[slot])? } else { .Continue }
+    }
+}
+
+/// Calls `f` with the number of every box that touches `box`, until it returns `.Stop`.
+pub fn BoxBvh.for_each_in_box(tree: BoxBvh, box: math.Aabb, f: u32 -> Next fails E) fails E {
+    walk(tree.nodes, { b => b.intersects(box) }) { slot =>
+        if tree.boxes[slot].intersects(box) { f(tree.ids[slot])? } else { .Continue }
+    }
+}
+
+/// Calls `f` once with every two boxes that touch, lower number first, until it returns `.Stop`.
+/// This is the first step of collision between many moving objects.
+pub fn BoxBvh.for_each_pair(tree: BoxBvh, f: (u32, u32) -> Next fails E) fails E {
+    walk_pairs(tree.nodes, tree.nodes, { box => box }) { p, q =>
+        let a = tree.ids[p]
+        let b = tree.ids[q]
+        if a < b && tree.boxes[p].intersects(tree.boxes[q]) { f(a, b)? } else { .Continue }
+    }
+}
+
+/// The nearest thing by a distance of your own, or `.None` if nothing is within `max_distance`.
+/// `to_box` must never be more than `to_item` for anything in that box. Ties go to the lowest
+/// number.
+pub fn BoxBvh.nearest_by(tree: BoxBvh, to_box: math.Aabb -> f32 fails E, max_distance: f32 = std.f32.INFINITY, to_item: u32 -> f32 fails E) -> Option<Nearest> fails E {
+    let best: Option<Nearest> = .None
+    walk_near(tree.nodes, max_distance.to_f64(), { box => to_box(box)?.to_f64() }) { slot, mut limit =>
+        if !tree.boxes[slot].is_empty() {
+            let distance = to_item(tree.ids[slot])?
+            take_nearer(mut best, mut limit, tree.ids[slot], distance)
+        }
+    }
+    best
+}

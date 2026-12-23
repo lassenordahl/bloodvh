@@ -1,0 +1,79 @@
+/// Saving a built tree, so that a program can skip building it next time.
+namespace bloodvh
+
+// "BVH" and the version of what follows.
+priv const MAGIC: u32 = 0x01485642
+
+/// The tree's shape as bytes, the same on every machine. The triangles aren't included: keep your
+/// buffers, and give them to `Bvh.from_bytes`.
+pub fn Bvh.to_bytes(bvh: Bvh) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(12 + bvh.nodes.len() * 8 + bvh.ids.len() * 4)
+    out.push_u32_le(MAGIC)
+    out.push_u32_le(bvh.ids.len().to_u32())
+    out.push_u32_le(bvh.nodes.len().to_u32())
+    for node in bvh.nodes {
+        out.push_u32_le(node.first)
+        out.push_u32_le(node.count)
+    }
+    for id in bvh.ids { out.push_u32_le(id) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A tree from `Bvh.to_bytes` and the mesh it was built for. Much quicker than building.
+///
+/// Damaged bytes are refused, and never give wrong answers. With another mesh that has as many
+/// triangles the answers are still right, but slow.
+pub fn Bvh.from_bytes(bytes: [u8], positions: [math.Vec3], indices: [u32]) -> Bvh fails { Error } {
+    let count = inspect(positions, indices)?.to_u64()
+    if bytes.len() < 12 || std.bytes.load_u32_le(bytes, 0) != MAGIC { fail .BadData }
+    let size = std.bytes.load_u32_le(bytes, 8).to_u64()
+    if std.bytes.load_u32_le(bytes, 4).to_u64() != count || bytes.len() != 12 + size * 8 + count * 4 { fail .BadData }
+
+    let nodes: Vec<Node> = Vec.with_capacity(size)
+    for at in 0..size {
+        let first = std.bytes.load_u32_le(bytes, 12 + at * 8)
+        nodes.push(Node { lo: math.Vec3.ZERO, first, hi: math.Vec3.ZERO, count: std.bytes.load_u32_le(bytes, 16 + at * 8) })
+    }
+    if !sound(nodes, count) { fail .BadData }
+
+    let ids: Vec<u32> = Vec.with_capacity(count)
+    let seen = [false for _ in 0..count]
+    for slot in 0..count {
+        let id = std.bytes.load_u32_le(bytes, 12 + size * 8 + slot * 4)
+        if id.to_u64() >= count || seen[id.to_u64()] { fail .BadData }
+        seen[id.to_u64()] = true
+        ids.push(id)
+    }
+    let bvh = Bvh { nodes, tris: [usable(corners(positions, indices, id)) for id in ids], ids }
+    refit_nodes(mut bvh.nodes) { slot => hull(bvh.tris[slot]) }
+    bvh
+}
+
+// Whether every node has one parent that comes before it, every slot is in one leaf, and nothing
+// is deeper than `Stack` allows.
+priv fn sound(nodes: [Node], slots: u64) -> bool {
+    if nodes.is_empty() || slots == 0 { return nodes.is_empty() && slots == 0 }
+    // 0 is a node nobody has claimed yet.
+    let depth: Vec<u8> = [0u8 for _ in 0..nodes.len()]
+    let taken = [false for _ in 0..slots]
+    let left = slots
+    depth[0] = 1
+    for at in 0..nodes.len() {
+        let node = nodes[at]
+        if depth[at] == 0 || depth[at] > 63 { return false }
+        if node.count == 0 {
+            let child = first_of(node)
+            if child <= at || child + 1 >= nodes.len() || depth[child] != 0 || depth[child + 1] != 0 { return false }
+            depth[child] = depth[at] + 1
+            depth[child + 1] = depth[at] + 1
+            continue
+        }
+        if end_of(node) > slots { return false }
+        for slot in first_of(node)..end_of(node) {
+            if taken[slot] { return false }
+            taken[slot] = true
+            left -= 1
+        }
+    }
+    left == 0
+}

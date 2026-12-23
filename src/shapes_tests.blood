@@ -1,0 +1,415 @@
+/// Shapes, boxes and scenes: hand-worked answers, then random ones checked a second way.
+namespace bloodvh
+
+priv const FLOOR: Triangle = Triangle {
+    a: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, b: math.Vec3 { x: 4.0, y: 0.0, z: 0.0 }, c: math.Vec3 { x: 0.0, y: 0.0, z: 4.0 }
+}
+
+priv fn at(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn one(tri: Triangle) -> Bvh { Bvh.build_with(1) { _ => tri } }
+
+test "a triangle answers on its own" {
+    let up = FLOOR.normal()
+    assert up == math.Vec3.NEG_Y
+    let hit = FLOOR.raycast(math.Ray.new(at(1.0, 2.0, 1.0), math.Vec3.NEG_Y))
+    assert hit is .Some(h) && h.t == 2.0 && h.u == 0.25 && h.v == 0.25 && h.side == Side.Back
+    assert FLOOR.raycast(math.Ray.new(at(1.0, 2.0, 1.0), math.Vec3.NEG_Y), RayOptions { min_t: 2.5 }).is_none()
+    assert FLOOR.closest_point(at(1.0, -3.0, 1.0)).distance == 3.0
+    assert FLOOR.bounds() == math.Aabb.new(math.Vec3.ZERO, at(4.0, 0.0, 4.0))
+}
+
+test "a capsule's distance: through, above, beside and past the end" {
+    assert FLOOR.closest_to_segment(at(1.0, -1.0, 1.0), at(1.0, 1.0, 1.0)) == SegmentClosest { point: at(1.0, 0.0, 1.0), on_segment: at(1.0, 0.0, 1.0), distance: 0.0 }
+    assert FLOOR.closest_to_segment(at(1.0, 5.0, 1.0), at(1.0, 2.0, 1.0)) == SegmentClosest { point: at(1.0, 0.0, 1.0), on_segment: at(1.0, 2.0, 1.0), distance: 2.0 }
+    let beside = FLOOR.closest_to_segment(at(2.0, -1.0, -3.0), at(2.0, 1.0, -3.0))
+    assert beside.distance == 3.0 && beside.point == at(2.0, 0.0, 0.0) && beside.on_segment == at(2.0, 0.0, -3.0)
+}
+
+test "just touching counts, and just missing doesn't" {
+    let box = math.Aabb.new(at(1.0, -1.0, 1.0), at(1.5, 0.0, 1.5))
+    assert FLOOR.touches_box(box)
+    assert !FLOOR.touches_box(math.Aabb.new(at(1.0, -1.0, 1.0), at(1.5, -0.001, 1.5)))
+    // Inside the triangle's own box, but past its long edge.
+    assert !FLOOR.touches_box(math.Aabb.new(at(3.0, -1.0, 3.0), at(3.5, 1.0, 3.5)))
+    assert FLOOR.touches_sphere(at(1.0, 2.0, 1.0), 2.0) && !FLOOR.touches_sphere(at(1.0, 2.0, 1.0), 1.999)
+    // In one plane: sharing a corner, one inside the other, and apart.
+    assert FLOOR.touches(Triangle.new(at(4.0, 0.0, 0.0), at(8.0, 0.0, 0.0), at(4.0, 0.0, -4.0)))
+    assert FLOOR.touches(Triangle.new(at(1.0, 0.0, 1.0), at(1.5, 0.0, 1.0), at(1.0, 0.0, 1.5)))
+    assert !FLOOR.touches(Triangle.new(at(3.0, 0.0, 3.0), at(4.0, 0.0, 3.0), at(3.0, 0.0, 4.0)))
+}
+
+test "searches stop when they're told to" {
+    let bvh = Bvh.build_with(40) { _ => FLOOR }
+    let calls: u64 = 0
+    let all = math.Aabb.new(math.Vec3.splat(-9.0), math.Vec3.splat(9.0))
+    bvh.search({ _ => true }) { _, _ =>
+        calls += 1
+        if calls == 5 { .Stop } else { .Continue }
+    }
+    bvh.for_each_in_box(all) { _, _ =>
+        calls += 1
+        .Stop
+    }
+    bvh.for_each_in_sphere(math.Vec3.ZERO, 1.0) { _ =>
+        calls += 1
+        .Stop
+    }
+    bvh.for_each_hit(math.Ray.new(at(1.0, 2.0, 1.0), math.Vec3.NEG_Y)) { _ =>
+        calls += 1
+        .Stop
+    }
+    bvh.for_each_touching(bvh) { _, _ =>
+        calls += 1
+        .Stop
+    }
+    assert calls == 9
+}
+
+test "raycast_where looks past what it refuses" {
+    let bvh = Bvh.build_with(9) { i => moved(FLOOR, math.Transform.from_translation(at(0.0, -i.to_f32(), 0.0))) }
+    let ray = math.Ray.new(at(1.0, 2.0, 1.0), math.Vec3.NEG_Y)
+    assert bvh.raycast_where(ray) { hit => hit.triangle >= 6 } is .Some(h) && h.triangle == 6 && h.t == 8.0
+    assert bvh.raycast_where(ray) { _ => false }.is_none()
+}
+
+test "a triangle with a NaN or infinite corner is never found" {
+    for bad in [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY] {
+        let tris = [Triangle { b: at(bad, 0.0, 0.0), ..FLOOR }, FLOOR, Triangle { a: at(0.0, bad, 0.0), ..FLOOR }]
+        let bvh = Bvh.build_with(3) { i => tris[i.to_u64()] }
+        assert bvh.bounds() == FLOOR.bounds()
+        assert bvh.closest_point(at(9.0, 9.0, 9.0)) is .Some(c) && c.triangle == 1
+        let seen: Vec<u32> = []
+        bvh.search({ _ => true }) { id, tri =>
+            if tri.touches_box(FLOOR.bounds()) || tri.touches(FLOOR) || tri.touches_sphere(math.Vec3.ZERO, 99.0) { seen.push(id) }
+            .Continue
+        }
+        assert seen == [1u32]
+        assert one(tris[0]).closest_point(math.Vec3.ZERO).is_none() && one(tris[0]).bounds().is_empty()
+    }
+}
+
+priv fn some_triangle(mut t: std.Tape, s: Space) -> Triangle {
+    let a = point(mut t, s)
+    let near = Space { far: 0.0, ..s }
+    // Small ones, so that plenty of pairs are apart.
+    Triangle { a, b: a.add(point(mut t, near).scale(0.5)), c: a.add(point(mut t, near).scale(0.5)) }
+}
+
+priv fn some_box(mut t: std.Tape, s: Space) -> math.Aabb { math.Aabb.EMPTY.expand(point(mut t, s)).expand(point(mut t, s)) }
+
+// Two triangles share a point only if an edge of one reaches the other.
+priv fn apart(p: Triangle, q: Triangle) -> f32 {
+    let best = std.f32.INFINITY
+    for pair in [(p, q), (q, p)] {
+        let (tri, from) = pair
+        for edge in [(from.a, from.b), (from.b, from.c), (from.c, from.a)] {
+            let (a, b) = edge
+            best = best.min(tri.closest_to_segment(a, b).distance)
+        }
+    }
+    best
+}
+
+test "triangles touch exactly when nothing is between them" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: t.pick(2) == 0, far: 0.0 }
+    for _ in 0..200 {
+        let p = some_triangle(mut t, s)
+        let q = some_triangle(mut t, s)
+        if p.normal() == math.Vec3.ZERO && q.normal() == math.Vec3.ZERO { continue }
+        let gap = apart(p, q)
+        // Too close to call either way.
+        let unsure = gap > 0.0 && gap <= 0.00001
+        assert unsure || p.touches(q) == (gap == 0.0)
+        assert p.touches(q) == q.touches(p)
+    }
+}
+
+test "a triangle touches a box when it reaches a side or is inside" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: t.pick(2) == 0, far: 0.0 }
+    for _ in 0..30 {
+        let tri = some_triangle(mut t, s)
+        let box = some_box(mut t, s)
+        let gap = if box.contains(tri.a) { 0.0f32 } else { std.f32.INFINITY }
+        let (l, h) = (box.min, box.max)
+        for side in [
+            (l, at(l.x, h.y, l.z), at(l.x, h.y, h.z), at(l.x, l.y, h.z)), (at(h.x, l.y, l.z), at(h.x, h.y, l.z), h, at(h.x, l.y, h.z)),
+            (l, at(h.x, l.y, l.z), at(h.x, l.y, h.z), at(l.x, l.y, h.z)), (at(l.x, h.y, l.z), at(h.x, h.y, l.z), h, at(l.x, h.y, h.z)),
+            (l, at(h.x, l.y, l.z), at(h.x, h.y, l.z), at(l.x, h.y, l.z)), (at(l.x, l.y, h.z), at(h.x, l.y, h.z), h, at(l.x, h.y, h.z)),
+        ] {
+            let (a, b, c, d) = side
+            gap = gap.min(apart(Triangle.new(a, b, c), tri)).min(apart(Triangle.new(a, c, d), tri))
+        }
+        // Too close to call either way.
+        let unsure = gap > 0.0 && gap <= 0.00001
+        assert unsure || tri.touches_box(box) == (gap == 0.0)
+    }
+}
+
+test "searches find what asking every triangle finds" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: t.pick(2) == 0, far: if t.pick(4) == 0 { 100000.0 } else { 0.0 } }
+    let tris = [some_triangle(mut t, s) for _ in 0..t.pick(90)]
+    let bvh = Bvh.build_with(tris.len().to_u32()) { i => tris[i.to_u64()] }
+    for _ in 0..12 {
+        let box = some_box(mut t, s)
+        let want = [i.to_u32() for i in 0..tris.len() if tris[i].touches_box(box)]
+        let got: Vec<u32> = []
+        bvh.for_each_in_box(box) { id, tri =>
+            if tri == tris[id.to_u64()] { got.push(id) }
+            .Continue
+        }
+        got.sort()
+        assert got == want && bvh.touches_box(box) == !want.is_empty()
+
+        let center = point(mut t, s)
+        let radius = t.pick(4).to_f32()
+        let near = [i.to_u32() for i in 0..tris.len() if tris[i].touches_sphere(center, radius)]
+        got.clear()
+        bvh.for_each_in_sphere(center, radius) { c =>
+            if c.distance <= radius { got.push(c.triangle) }
+            .Continue
+        }
+        got.sort()
+        assert got == near && bvh.touches_sphere(center, radius) == !near.is_empty()
+
+        // The nearest to a segment, with the box's distance to a ball around it as the guess.
+        let to = point(mut t, s)
+        let middle = center.lerp(to, 0.5)
+        let half = middle.distance(center).max(middle.distance(to)) * 1.00001
+        let best = std.f32.INFINITY
+        for tri in tris { best = best.min(tri.closest_to_segment(center, to).distance) }
+        let found = bvh.nearest_by({ b => gap(b, middle) - half - s.far * 0.000001 }) { tri => tri.closest_to_segment(center, to).distance }
+        assert found.is_some() == !tris.is_empty()
+        if found is .Some(f) { assert f.distance == best && tris[f.id.to_u64()].closest_to_segment(center, to).distance == best }
+    }
+}
+
+priv fn some_transform(mut t: std.Tape) -> math.Transform {
+    let near = Space { whole: false, far: 0.0 }
+    let scale = at(0.5 + t.pick(4).to_f32() * 0.5, 1.0, 0.5 + t.pick(3).to_f32())
+    let turn = math.Transform.from_axis_angle(at(0.6, 0.0, 0.8), t.pick(628).to_f32() / 100.0)
+    let mirror = if t.pick(3) == 0 { at(-1.0, 1.0, 1.0) } else { math.Vec3.ONE }
+    math.Transform.from_translation(point(mut t, near)).mul(turn).mul(math.Transform.from_scale(scale.mul(mirror)))
+}
+
+test "two meshes touch where their triangles do" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: t.pick(2) == 0, far: 0.0 }
+    let mine = [some_triangle(mut t, s) for _ in 0..t.pick(40)]
+    let theirs = [some_triangle(mut t, s) for _ in 0..t.pick(40)]
+    let a = Bvh.build_with(mine.len().to_u32()) { i => mine[i.to_u64()] }
+    let b = Bvh.build_with(theirs.len().to_u32()) { i => theirs[i.to_u64()] }
+    let place = if t.pick(3) == 0 { math.Transform.IDENTITY } else { some_transform(mut t) }
+    let want: Vec<u64> = []
+    for i in 0..mine.len() {
+        for j in 0..theirs.len() { if mine[i].touches(moved(theirs[j], place)) { want.push(i * 1000 + j) } }
+    }
+    let got: Vec<u64> = []
+    a.for_each_touching(b, place) { i, j =>
+        got.push(i.to_u64() * 1000 + j.to_u64())
+        .Continue
+    }
+    got.sort()
+    assert got == want && a.touches(b, place) == !want.is_empty()
+}
+
+test "a tree of boxes finds what asking every box finds" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: t.pick(2) == 0, far: 0.0 }
+    let boxes = [if t.pick(12) == 0 { math.Aabb.EMPTY } else { some_box(mut t, s) } for _ in 0..t.pick(70)]
+    let tree = BoxBvh.build(boxes)
+    for round in 0..2 {
+        if round == 1 {
+            boxes = [some_box(mut t, s) for _ in 0..boxes.len()]
+            tree.refit(boxes)?
+        }
+        let area = some_box(mut t, s)
+        let want = [i.to_u32() for i in 0..boxes.len() if boxes[i].intersects(area)]
+        let got: Vec<u32> = []
+        tree.for_each_in_box(area) { id =>
+            got.push(id)
+            .Continue
+        }
+        got.sort()
+        assert got == want
+        got.clear()
+        tree.search({ b => b.intersects(area) }) { id =>
+            got.push(id)
+            .Continue
+        }
+        got.sort()
+        assert got == want
+
+        let pairs: Vec<u64> = []
+        for i in 0..boxes.len() { for j in i + 1..boxes.len() { if boxes[i].intersects(boxes[j]) { pairs.push(i * 1000 + j) } } }
+        let found: Vec<u64> = []
+        tree.for_each_pair() { i, j =>
+            found.push(i.to_u64() * 1000 + j.to_u64())
+            .Continue
+        }
+        found.sort()
+        assert found == pairs
+
+        let from = point(mut t, s)
+        let ray = math.Ray.new(from, point(mut t, s))
+        let best: Option<BoxHit> = .None
+        let nearest: Option<Nearest> = .None
+        for i in 0..boxes.len() {
+            if boxes[i].is_empty() { continue }
+            if ray.dir != math.Vec3.ZERO && ray.intersect_aabb(boxes[i]) is .Some(d) {
+                let first = if best is .Some(b) { d < b.t } else { true }
+                if first { best = .Some(BoxHit { id: i.to_u32(), t: d }) }
+            }
+            let d = gap_sq(boxes[i], from).sqrt().to_f32()
+            let closer = if nearest is .Some(n) { d < n.distance } else { true }
+            if closer { nearest = .Some(Nearest { id: i.to_u32(), distance: d }) }
+        }
+        assert tree.raycast(ray) { id, _ => ray.intersect_aabb(boxes[id.to_u64()]) } == best
+        assert tree.nearest_by({ b => gap(b, from) }) { id => gap_sq(boxes[id.to_u64()], from).sqrt().to_f32() } == nearest
+    }
+    assert (try tree.refit([math.Aabb.EMPTY; 99])).err() == .Some(Error.CountChanged)
+}
+
+test "a scene answers like one mesh with everything in its place" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: false, far: 0.0 }
+    let shapes = [[some_triangle(mut t, s) for _ in 0..t.pick(12) + 1] for _ in 0..3]
+    let meshes = [Bvh.build_with(shape.len().to_u32()) { i => shape[i.to_u64()] } for shape in shapes]
+    let instances = [Instance { mesh: t.pick(3).to_u32(), to_world: some_transform(mut t) } for _ in 0..t.pick(9)]
+    let scene = Scene.build(move meshes, instances)?
+    if t.pick(2) == 0 {
+        instances = [Instance { mesh: t.pick(3).to_u32(), to_world: some_transform(mut t) } for _ in 0..t.pick(9)]
+        scene.set_instances(instances)?
+    }
+    let all: Vec<Triangle> = []
+    let owner: Vec<u32> = []
+    for i in 0..instances.len() {
+        let flipped = instances[i].to_world.x_axis.cross(instances[i].to_world.y_axis).dot(instances[i].to_world.z_axis) < 0.0
+        for tri in shapes[instances[i].mesh.to_u64()] {
+            let there = moved(tri, instances[i].to_world)
+            // A mirrored triangle keeps its front if its corners run the other way.
+            all.push(if flipped { Triangle { a: there.a, b: there.c, c: there.b } } else { there })
+            owner.push(i.to_u32())
+        }
+    }
+    let world = Bvh.build_with(all.len().to_u32()) { i => all[i.to_u64()] }
+    for _ in 0..16 {
+        let ray = math.Ray.new(point(mut t, s), point(mut t, s))
+        let options = RayOptions { min_t: t.pick(3).to_f32() * 0.3, only: if t.pick(3) == 0 { .Some(.Back) } else { .None } }
+        let want = world.raycast(ray, options)
+        let got = scene.raycast(ray, options)
+        // A hit on the very edge can round either way, so look a little to each side of it.
+        let sure = if want is .Some(w) { w.u > 0.001 && w.v > 0.001 && w.u + w.v < 0.999 && (w.t - options.min_t).abs() > 0.001 } else { false }
+        if sure {
+            assert got is .Some(g) && want is .Some(w) && (g.hit.t - w.t).abs() < 0.001 * (1.0 + w.t)
+            if got is .Some(g) && want is .Some(w) {
+                if g.instance == owner[w.triangle.to_u64()] && (g.hit.t - w.t).abs() < 0.00001 {
+                    assert g.hit.side == w.side && g.hit.normal.distance(w.normal) < 0.01
+                }
+            }
+        }
+        assert scene.occluded(ray, options) == got.is_some()
+
+        let from = point(mut t, s)
+        let c = world.closest_point(from)
+        let d = scene.closest_point(from)
+        assert c.is_some() == d.is_some()
+        if c is .Some(x) && d is .Some(y) {
+            assert (x.distance - y.closest.distance).abs() < 0.00001 * (1.0 + x.distance)
+            assert (y.closest.point.distance(from) - y.closest.distance).abs() < 0.00001 * (1.0 + x.distance)
+        }
+        let near: u64 = 0
+        let count: u64 = 0
+        world.for_each_in_sphere(from, 1.5) { _ =>
+            near += 1
+            .Continue
+        }
+        scene.for_each_in_sphere(from, 1.5) { _ =>
+            count += 1
+            .Continue
+        }
+        assert near == count
+    }
+}
+
+test "a scene refuses what it can't place, and stays as it was" {
+    let instances = [Instance { mesh: 0 }]
+    let scene = Scene.build([one(FLOOR)], instances)?
+    assert (try scene.set_instances([Instance { mesh: 0 }, Instance { mesh: 1 }])).err() == .Some(Error.NoSuchMesh { at: 1 })
+    let flat = math.Transform.from_scale(at(1.0, 0.0, 1.0))
+    assert (try scene.set_instances([Instance { mesh: 0, to_world: flat }])).err() == .Some(Error.BadTransform { at: 0 })
+    assert scene.instance_count() == 1
+    assert scene.raycast(math.Ray.new(at(1.0, 2.0, 1.0), math.Vec3.NEG_Y)) is .Some(found) && found.instance == 0 && found.hit.t == 2.0
+    scene.refit_mesh(0, [at(9.0, 0.0, 0.0), at(13.0, 0.0, 0.0), at(9.0, 0.0, 4.0)], [0u32, 1, 2])?
+    assert scene.occluded(math.Ray.new(at(10.0, 2.0, 1.0), math.Vec3.NEG_Y)) && !scene.occluded(math.Ray.new(at(1.0, 2.0, 1.0), math.Vec3.NEG_Y))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ask_everything_else(bvh: Bvh, tree: BoxBvh, scene: Scene) -> u64 {
+    let ray = math.Ray.new(at(1.0, 2.0, 1.0), math.Vec3.NEG_Y)
+    let box = FLOOR.bounds()
+    let n: u64 = 0
+    bvh.search({ b => b.intersects(box) }) { _, _ =>
+        n += 1
+        .Continue
+    }
+    tree.for_each_pair() { _, _ =>
+        n += 1
+        .Continue
+    }
+    if bvh.touches_box(box) && bvh.touches_sphere(math.Vec3.ZERO, 1.0) && bvh.touches(bvh) { n += 1 }
+    if bvh.raycast_where(ray, RayOptions {}, { _ => true }).is_some() && scene.raycast(ray).is_some() && scene.occluded(ray) { n += 1 }
+    if scene.closest_point(math.Vec3.ZERO).is_some() && tree.raycast(ray, std.f32.INFINITY, { _, _ => .Some(1.0) }).is_some() { n += 1 }
+    n
+}
+
+test "the other queries never allocate either" {
+    let bvh = Bvh.build_with(2) { _ => FLOOR }
+    let tree = BoxBvh.build([FLOOR.bounds(), FLOOR.bounds()])
+    let scene = Scene.build([one(FLOOR)], [Instance { mesh: 0 }])?
+    assert ask_everything_else(bvh, tree, scene) == 6
+}
+
+test "near misses that only one direction can tell apart" {
+    // A sliver in the floor's plane, slanting past its corner.
+    let sliver = Triangle.new(at(-3.0, 0.0, 1.0), at(1.0, 0.0, -1.0), at(1.0, 0.0, -1.0))
+    assert !FLOOR.touches(sliver) && !sliver.touches(FLOOR)
+    // A box's corner just short of a slanted face, then on it.
+    let slant = Triangle.new(at(3.0, 0.0, 0.0), at(0.0, 3.0, 0.0), at(0.0, 0.0, 3.0))
+    assert !slant.touches_box(math.Aabb.new(math.Vec3.ZERO, math.Vec3.splat(0.9)))
+    assert slant.touches_box(math.Aabb.new(math.Vec3.ZERO, math.Vec3.ONE))
+}
+
+test "ties go to the lowest triangle that raycast_where keeps" {
+    // All in one plane, and the lowest numbers are the largest, so the tree meets them last.
+    let bvh = Bvh.build_with(30) { i => moved(FLOOR, math.Transform.from_scale(math.Vec3.splat(4.0 - i.to_f32() * 0.1))) }
+    let ray = math.Ray.new(at(1.0, 2.0, 1.0), math.Vec3.NEG_Y)
+    assert bvh.raycast_where(ray) { hit => hit.triangle % 7 == 5 } is .Some(h) && h.triangle == 5
+}
+
+test "a mirrored mesh keeps its front" {
+    let mirror = math.Transform.from_scale(at(-1.0, 1.0, 1.0))
+    let scene = Scene.build([one(FLOOR)], [Instance { mesh: 0, to_world: mirror }])?
+    assert scene.raycast(math.Ray.new(at(-1.0, 2.0, 1.0), math.Vec3.NEG_Y)) is .Some(a) && a.hit.side == Side.Back && a.hit.normal == math.Vec3.NEG_Y
+    assert scene.closest_point(at(-1.0, 2.0, 1.0)) is .Some(b) && b.closest.normal == math.Vec3.NEG_Y
+    let normal = math.Vec3.ZERO
+    scene.for_each_in_sphere(at(-1.0, 1.0, 1.0), 2.0) { c =>
+        normal = c.closest.normal
+        .Continue
+    }
+    assert normal == math.Vec3.NEG_Y
+}
+
+test "refitting a mesh moves it everywhere it's placed" {
+    let instances = [Instance { mesh: 0, to_world: math.Transform.from_translation(at(i.to_f32() * 100.0, 0.0, 0.0)) } for i in 0..20]
+    let scene = Scene.build([one(FLOOR)], instances)?
+    scene.refit_mesh(0, [at(50.0, 0.0, 0.0), at(54.0, 0.0, 0.0), at(50.0, 0.0, 4.0)], [0u32, 1, 2])?
+    for i in 0..20 {
+        let x = i.to_f32() * 100.0 + 51.0
+        assert scene.raycast(math.Ray.new(at(x, 2.0, 1.0), math.Vec3.NEG_Y)) is .Some(found) && found.instance.to_u64() == i
+        assert !scene.occluded(math.Ray.new(at(x - 50.0, 2.0, 1.0), math.Vec3.NEG_Y))
+    }
+}
