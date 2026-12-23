@@ -3,7 +3,7 @@
 
 /* Both pages share one outer width, one gap between things, and one inset inside things. */
 :root { --gap: 32px; --inset: 20px; --edge: clamp(32px, 6vh, 64px); }
-.stage, .shapes, .docs { width: min(1200px, 100% - 2 * var(--gap)); margin-inline: auto; }
+.stage, .examples, .docs { width: min(1200px, 100% - 2 * var(--gap)); margin-inline: auto; }
 
 /* Front page. The first row has the window to itself, in the middle of it. */
 .stage { box-sizing: border-box; display: grid; grid-template: clamp(560px, 100vh - 2 * var(--edge) - 28px, 800px) 12px / minmax(0, 5fr) minmax(0, 7fr); gap: 16px var(--gap); align-content: center; min-height: min(100vh, 1100px); padding: var(--edge) 0; }
@@ -12,15 +12,18 @@
 .words h1 { margin-top: -3px; font-size: 2.25rem; line-height: 1; }
 
 /* Scenes on the left, and the code for them on the right. */
-.shapes { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); grid-auto-rows: 1fr; gap: var(--gap); margin-bottom: var(--edge); }
+.examples { margin-bottom: var(--edge); }
+.examples > h2 { margin: 0 0 var(--gap); font-size: 1.5rem; font-weight: 700; line-height: 1; }
+.shapes { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); grid-auto-rows: 1fr; gap: var(--gap); }
 .shapes > pre { box-sizing: border-box; margin: 0; padding: var(--inset); font-size: var(--ld-ui); line-height: 19px; }
 
 /* Scenes. */
 figure { position: relative; box-sizing: border-box; min-height: 0; margin: 0; border: 2px solid var(--ld-rule); }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; image-rendering: pixelated; }
 canvas:active { cursor: grabbing; }
-.views { position: absolute; top: var(--inset); left: var(--inset); display: flex; gap: 12px; font-size: var(--ld-ui); line-height: 1; }
-.views button { padding: 0; border: 0; background: none; color: var(--ld-ink-3); font: inherit; cursor: pointer; }
+.views { position: absolute; top: var(--inset); left: var(--inset); display: flex; gap: 14px; font-size: var(--ld-ui); line-height: 1; }
+/* Black behind them, for when the camera is close to something. */
+.views button { padding: 4px; margin: -4px; border: 0; background: var(--ld-bg); color: var(--ld-ink-3); font: inherit; cursor: pointer; }
 .views button:hover { text-decoration: underline; }
 .views [aria-pressed="true"] { color: var(--ld-ink); }
 .slider { grid-column: 2; display: grid; grid-template-columns: auto 1fr 3ch; align-items: center; gap: 12px; font-size: var(--ld-ui); line-height: 1; }

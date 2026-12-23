@@ -15,17 +15,22 @@ pub fn resize(view: u64, width: u32, height: u32, cell: u32) {
     std.hot.with_box_mut<Scene, ()>(view) { mut s => s.resize(width.to_u64(), height.to_u64(), cell.to_u64()) }
 }
 
-/// Turns the camera, in radians.
+/// Turns the room, or the camera when looking through it, in radians.
 @export("view_orbit")
 pub fn orbit(view: u64, turn: f32, tilt: f32) {
     std.hot.with_box_mut<Scene, ()>(view) { mut s => s.orbit(turn, tilt) }
 }
 
-/// Sends the camera to look straight down if `top` is 1, or diagonally if 0. `now` skips the trip.
+/// Moves to another view: 0 is diagonal, 1 straight down, and 2 through the camera in the room.
+/// `now` skips the trip if 1.
 @export("view_from")
-pub fn look_from(view: u64, top: u32, now: u32) {
+pub fn look_from(view: u64, from: u32, now: u32) {
     std.hot.with_box_mut<Scene, ()>(view) { mut s =>
-        s.look_from(top == 1)
+        s.look_from(match from {
+            1 => .TopDown
+            2 => .Camera
+            _ => .Diagonal
+        })
         if now == 1 { s.arrive() }
     }
 }
