@@ -41,6 +41,8 @@ pub struct Scene {
     priv depth: Vec<f32> = []
     // How much of the closest-point ball's rim is in front of each cell.
     priv rim: Vec<f32> = []
+    // How much of an outline is on each pixel.
+    priv ink: Vec<f32> = []
 }
 
 /// `arteries` and `cells` are `Artery.new`'s.
@@ -60,6 +62,7 @@ pub fn Scene.resize(mut s: Scene, width: u64, height: u64, cell: u64) {
     s.light = [0.0f32 for _ in 0..columns(s) * rows(s)]
     s.depth = [0.0f32 for _ in 0..columns(s) * rows(s)]
     s.rim = [0.0f32 for _ in 0..columns(s) * rows(s)]
+    s.ink = [0.0f32 for _ in 0..width * height]
     s.orbit(0.0, 0.0)
 }
 

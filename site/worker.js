@@ -35,7 +35,7 @@ function resize(blood, scene, width, height) {
   scene.size = width * height * 4;
   scene.pixels = blood.blood_alloc(scene.size, 16) >>> 0;
   scene.picture = scene.pen.createImageData(width, height);
-  scene.cell ??= width < 700 ? 2 : 3;
+  scene.cell ??= 2;
   blood.view_resize(scene.view, width, height, scene.cell);
 }
 

@@ -1,4 +1,4 @@
-/// Draws the mesh in red dots with a white outline, by casting a ray through each cell.
+/// Draws the mesh in a few dithered reds with a white outline, by casting a ray through each cell.
 namespace viewer
 
 priv const LIGHT: math.Vec3 = math.Vec3 { x: -0.48, y: 0.38, z: 0.79 }
@@ -11,49 +11,163 @@ priv const DITHER: [u8; 64] = [
     15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
 ]
 
+// What a cell can be, from dark to bright. The pattern above mixes each with the next.
+priv const REDS: [[u8; 3]; 6] = [[0u8, 0, 0], [56, 6, 18], [119, 18, 36], [193, 41, 63], [255, 83, 102], [255, 150, 156]]
+
 /// Casts the rays, then fills `out` with RGBA.
 pub fn Scene.paint(mut s: Scene, mut out: [u8]) {
     trace(mut s)
-    let wide = columns(s)
     for y in 0..rows(s) {
-        for x in 0..wide {
-            let at = y * wide + x
-            if s.rim[at] * 64.0 > DITHER[y % 8 * 8 + x % 8].to_f32() + 0.5 || is_outline(s, x, y) {
-                fill(s, mut out, x, y, 255, 255, 255)
-            } else if s.light[at] * 64.0 > DITHER[y % 8 * 8 + x % 8].to_f32() + 0.5 {
-                fill(s, mut out, x, y, 255, 66, 88)
-            } else { fill(s, mut out, x, y, 0, 0, 0) }
+        for x in 0..columns(s) {
+            let pattern = (DITHER[y % 8 * 8 + x % 8].to_f32() + 0.5) / 64.0
+            let light = soft_light(s, x, y)
+            let red = if light > 0.0 { REDS[((light + 0.05) * 5.0 + pattern).min(5.0).to_u64()] } else { REDS[0] }
+            let white = std.f32.floor(s.rim[y * columns(s) + x] * 5.0 + pattern) / 5.0
+            fill(s, mut out, x, y, whiter(red[0], white), whiter(red[1], white), whiter(red[2], white))
         }
     }
+    draw_outline(mut s, mut out)
     draw_steps(s, mut out)
 }
 
+priv fn whiter(from: u8, white: f32) -> u8 { (from.to_f32() + (255.0 - from.to_f32()) * white.min(1.0)).to_u8() }
+
+// A cell's light, blended with its neighbors on the same surface.
+priv fn soft_light(s: Scene, x: u64, y: u64) -> f32 {
+    let wide = columns(s)
+    let depth = s.depth[y * wide + x]
+    if !std.f32.is_finite(depth) { return 0.0 }
+    let sum: f32 = 0.0
+    let total: f32 = 0.0
+    for row in std.num.max(y, 1) - 1..std.num.min(y + 2, rows(s)) {
+        for column in std.num.max(x, 1) - 1..std.num.min(x + 2, wide) {
+            let at = row * wide + column
+            if (s.depth[at] - depth).abs() > 0.35 { continue }
+            let weight: f32 = if row == y { 1.0 } else { 0.33 }
+            if column != x { weight *= 0.33 }
+            sum += s.light[at] * weight
+            total += weight
+        }
+    }
+    sum / total
+}
+
+// Each cell on an outline spreads its ink over the pixels around it. Where enough gathers there's
+// a line, which is smoother than the cells are.
+priv fn draw_outline(mut s: Scene, mut out: [u8]) {
+    for ink in mut s.ink { ink = 0.0 }
+    let reach = s.cell * 2
+    let middle = (s.cell.to_f32() - 1.0) / 2.0
+    // How much ink lands on a pixel, by how far it is from the first one in reach.
+    let spread = [spread_at((i.to_f32() - reach.to_f32() - middle) / s.cell.to_f32()) for i in 0..reach * 2 + s.cell]
+    for y in 0..rows(s) {
+        for x in 0..columns(s) {
+            if !is_outline(s, x, y) { continue }
+            for i in 0..spread.len() {
+                let row = y * s.cell + i
+                if row < reach || row - reach >= s.height { continue }
+                for j in 0..spread.len() {
+                    let column = x * s.cell + j
+                    if column < reach || column - reach >= s.width { continue }
+                    s.ink[(row - reach) * s.width + column - reach] += spread[i] * spread[j]
+                }
+            }
+        }
+    }
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let ink = s.ink[y * s.width + x]
+            if ink > 0.18 { blend(s, mut out, x.to_f32(), y.to_f32(), smooth((ink - 0.18) / 0.44) * 0.96) }
+        }
+    }
+}
+
+// A bell curve that adds up to 1 over the cells.
+priv fn spread_at(cells: f32) -> f32 { std.f32.exp(0.0 - cells * cells / 0.9) * 0.5947 }
+
+// Casts every other cell, like the dark squares of a chessboard. A cell between four that agree is
+// their average, and the rest are cast too.
 priv fn trace(mut s: Scene) {
     let wide = columns(s)
     let tall = rows(s)
-    let lit = false
+    let fan = fan_of(s)
     let ball = shown_ball(s)
-    for y in 0..tall {
-        for x in 0..wide {
-            let ray = bloodvh.screen_ray(s.inverse, (x.to_f32() + 0.5) / wide.to_f32() * 2.0 - 1.0, 1.0 - (y.to_f32() + 0.5) / tall.to_f32() * 2.0)
-            let light: f32 = 0.0
-            let depth = std.f32.INFINITY
-            if s.bvh.raycast(ray) is .Some(hit) {
-                let at = ray.at(hit.t)
-                depth = at.distance(s.eye)
-                let n = if hit.side == bloodvh.Side.Front { hit.normal } else { hit.normal.neg() }
-                let facing = n.dot(LIGHT)
-                // Every other cell shares its left neighbor's shadow, which halves the shadow rays.
-                if (x + y) % 2 == 0 || x == 0 || (s.depth[y * wide + x - 1] - depth).abs() > 0.3 {
-                    lit = facing > 0.0 && !s.bvh.occluded(math.Ray.new(at.add(n.scale(0.007)), LIGHT))
-                }
-                light = 0.1 + if lit { facing.max(0.0) * 0.75 } else { 0.0 }
+    for odd in 0..2 {
+        for y in 0..tall {
+            let last = Shadow { lit: false, depth: std.f32.INFINITY, turn: 0 }
+            for x in 0..wide {
+                if (x + y) % 2 != odd { continue }
+                let at = y * wide + x
+                let ray = fan.ray(x.to_f32() + 0.5, y.to_f32() + 0.5)
+                if odd == 0 || !fill_in(mut s, x, y) { cast(mut s, at, ray, mut last) }
+                s.rim[at] = if ball is .Some(b) { rim(b, s.eye, ray.dir.normalize_or_zero(), s.depth[at]) } else { 0.0 }
             }
-            s.light[y * wide + x] = light
-            s.depth[y * wide + x] = depth
-            s.rim[y * wide + x] = if ball is .Some(b) { rim(b, s.eye, ray.dir.normalize_or_zero(), depth) } else { 0.0 }
         }
     }
+}
+
+// Whether the last cell cast was in the light, how far away it was, and how many have shared it.
+@derive(Copy)
+priv struct Shadow { lit: bool, depth: f32, turn: u64 }
+
+priv fn cast(mut s: Scene, at: u64, ray: math.Ray, mut last: Shadow) {
+    s.light[at] = 0.0
+    s.depth[at] = std.f32.INFINITY
+    let .Some(hit) = s.bvh.raycast(ray) else { return }
+    let point = ray.at(hit.t)
+    let depth = point.distance(s.eye)
+    let n = if hit.side == bloodvh.Side.Front { hit.normal } else { hit.normal.neg() }
+    // Every other cell shares the last one's shadow, which halves the shadow rays.
+    let shared = last.turn % 2 == 1 && (last.depth - depth).abs() < 0.3
+    let lit = if shared { last.lit } else { !s.bvh.occluded(math.Ray.new(point.add(n.scale(0.007)), LIGHT)) }
+    last = Shadow { lit, depth, turn: if shared { 0 } else { 1 } }
+    s.light[at] = 0.1 + if lit { n.dot(LIGHT).max(0.0) * 0.75 } else { 0.0 }
+    s.depth[at] = depth
+}
+
+// Averages the four cells around this one, unless they're at an edge or on different surfaces.
+priv fn fill_in(mut s: Scene, x: u64, y: u64) -> bool {
+    let wide = columns(s)
+    if x == 0 || y == 0 || x + 1 == wide || y + 1 == rows(s) { return false }
+    let at = y * wide + x
+    let around: [u64; 4] = [at - wide, at - 1, at + 1, at + wide]
+    let first = s.depth[around[0]]
+    let light: f32 = 0.0
+    let depth: f32 = 0.0
+    for i in 0..4 {
+        let next = s.depth[around[i]]
+        // Four misses agree too, and average to a miss.
+        if next != first && !((next - first).abs() < 0.3) { return false }
+        light += s.light[around[i]] / 4.0
+        depth += next / 4.0
+    }
+    s.light[at] = light
+    s.depth[at] = depth
+    true
+}
+
+// Every cell's ray. They change evenly across the picture, so three corners give them all.
+priv struct Fan { first: math.Ray, right: math.Ray, down: math.Ray }
+
+priv fn fan_of(s: Scene) -> Fan {
+    let first = bloodvh.screen_ray(s.inverse, -1.0, 1.0)
+    Fan {
+        first
+        right: step(first, bloodvh.screen_ray(s.inverse, 1.0, 1.0), columns(s))
+        down: step(first, bloodvh.screen_ray(s.inverse, -1.0, -1.0), rows(s))
+    }
+}
+
+priv fn step(from: math.Ray, to: math.Ray, count: u64) -> math.Ray {
+    let part = 1.0 / count.to_f32()
+    math.Ray.new(to.origin.sub(from.origin).scale(part), to.dir.sub(from.dir).scale(part))
+}
+
+priv fn Fan.ray(fan: Fan, x: f32, y: f32) -> math.Ray {
+    math.Ray.new(
+        fan.first.origin.add(fan.right.origin.scale(x)).add(fan.down.origin.scale(y)),
+        fan.first.dir.add(fan.right.dir.scale(x)).add(fan.down.dir.scale(y)),
+    )
 }
 
 @derive(Copy)
