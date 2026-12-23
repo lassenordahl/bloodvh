@@ -7,7 +7,7 @@ pub enum Show { Boxes, Ray, Closest, Refit, All }
 
 pub struct Scene {
     priv artery: Artery
-    priv positions: Vec<f32>
+    priv positions: Vec<math.Vec3>
     priv bvh: bloodvh.Bvh
     pub show: Show = .Boxes
     priv time: f32 = 0.0

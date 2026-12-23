@@ -44,14 +44,14 @@ pub fn Artery.new(arteries: u64, cells: u64) -> Artery {
 }
 
 /// Where every vertex is at `time`, in seconds.
-pub fn Artery.positions(artery: Artery, time: f32) -> Vec<f32> {
+pub fn Artery.positions(artery: Artery, time: f32) -> Vec<math.Vec3> {
     let rings: Vec<Ring> = []
     for tube in artery.tubes { push_rings(mut rings, tube, time) }
     // Only the rings around a fork can touch another artery.
     let forks: Vec<math.Vec3> = [rings[tube * RINGS].at for tube in 1..artery.tubes.len()]
     let close: Vec<Vec<Ring>> = [[r for r in rings if r.at.distance(fork) < FORK + RADIUS * 2.0] for fork in forks]
     let owner: Vec<Vec<u64>> = [[i / RINGS for i in 0..rings.len() if rings[i].at.distance(fork) < FORK + RADIUS * 2.0] for fork in forks]
-    let positions: Vec<f32> = Vec.with_capacity(rings.len() * SIDES * 3)
+    let positions: Vec<math.Vec3> = Vec.with_capacity(rings.len() * SIDES)
     for ring in rings {
         for i in 0..SIDES {
             let (sin, cos) = std.f32.sin_cos(std.f32.TAU * i.to_f32() / SIDES.to_f32())
@@ -69,9 +69,7 @@ pub fn Artery.positions(artery: Artery, time: f32) -> Vec<f32> {
                     pushed -= gap
                 }
             }
-            positions.push(p.x)
-            positions.push(p.y)
-            positions.push(p.z)
+            positions.push(p)
         }
     }
     for cell in artery.cells { push_cell(mut positions, cell, time) }

@@ -15,7 +15,7 @@ priv fn check_tree(bvh: Bvh) needs { std.test.Asserts } {
         let node = bvh.nodes[at]
         assert depth[at] < 64
         if node.count > 0 {
-            for slot in node.first.to_u64()..node.first.to_u64() + node.count.to_u64() {
+            for slot in first_of(node)..end_of(node) {
                 slots[slot] += 1
                 ids[bvh.ids[slot].to_u64()] += 1
                 let box = hull(bvh.tris[slot])
@@ -33,14 +33,12 @@ priv fn check_tree(bvh: Bvh) needs { std.test.Asserts } {
     for n in ids { assert n == 1 }
 }
 
-priv fn grid(n: u64, wave: f32) -> (Vec<f32>, Vec<u32>) {
-    let positions: Vec<f32> = []
+priv fn grid(n: u64, wave: f32) -> (Vec<math.Vec3>, Vec<u32>) {
+    let positions: Vec<math.Vec3> = []
     let indices: Vec<u32> = []
     for y in 0..=n {
         for x in 0..=n {
-            positions.push(x.to_f32())
-            positions.push(((x * 7 + y * 13) % 5).to_f32() * wave)
-            positions.push(y.to_f32())
+            positions.push(math.Vec3.new(x.to_f32(), ((x * 7 + y * 13) % 5).to_f32() * wave, y.to_f32()))
         }
     }
     for y in 0..n {
@@ -63,7 +61,7 @@ test "a tree keeps its rules when built and refitted" {
 }
 
 test "triangles that can't be told apart still split" {
-    let positions = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    let positions = [math.Vec3.ZERO, math.Vec3.X, math.Vec3.Y]
     let indices: Vec<u32> = [(i % 3).to_u32() for i in 0..3000]
     check_tree(Bvh.build(positions, indices)?)
 }
@@ -71,16 +69,33 @@ test "triangles that can't be told apart still split" {
 // Each cut can only peel off the farthest triangle, on one axis after another: the deepest tree
 // that floats allow.
 test "meshes that shrink toward a point don't outgrow the stack" {
-    let positions: Vec<f32> = []
+    let positions: Vec<math.Vec3> = []
     for axis in 0..3 {
         let size: f32 = 1000000000000000000.0
         for _ in 0..36 {
-            for _ in 0..3 { for i in 0..3 { positions.push(if i == axis { size } else { 0.0 }) } }
+            for _ in 0..3 { positions.push([math.Vec3.X, math.Vec3.Y, math.Vec3.Z][axis].scale(size)) }
             size *= 0.03125
         }
     }
-    let indices: Vec<u32> = [i.to_u32() for i in 0..positions.len() / 3]
+    let indices: Vec<u32> = [i.to_u32() for i in 0..positions.len()]
     let bvh = Bvh.build(positions, indices)?
     check_tree(bvh)
     assert bvh.closest_point(math.Vec3.new(1000000000000000000.0, 0.0, 0.0)) is .Some(c) && c.triangle == 0
+}
+
+test "a saved tree comes back the same, and a damaged one is refused or still right" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let (positions, indices) = grid(9, 1.5)
+    let bvh = Bvh.build(positions, indices)?
+    let bytes = bvh.to_bytes()
+    let back = Bvh.from_bytes(bytes, positions, indices)?
+    assert back.ids == bvh.ids && back.tris == bvh.tris && back.bounds() == bvh.bounds()
+    check_tree(back)
+    assert (try Bvh.from_bytes(bytes, positions, indices[0..30])).err() == .Some(Error.BadData)
+    for _ in 0..200 {
+        let broken = bytes.clone()
+        for _ in 0..t.pick(3) + 1 { broken[t.pick(broken.len())] = t.pick(256).to_u8() }
+        if t.pick(8) == 0 { let _ = broken.pop() ?? 0 }
+        if (try Bvh.from_bytes(broken, positions, indices)) is .Ok(b) { check_tree(b) }
+    }
 }

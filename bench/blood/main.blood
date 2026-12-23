@@ -18,7 +18,8 @@ priv fn report(what: str, ns: u64, check: str) needs { std.sys.Stdio } fails { s
 }
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, bloodvh.Error } {
-    let positions = floats("positions.f32")?
+    let raw = floats("positions.f32")?
+    let positions = [vector(raw, i * 3) for i in 0..raw.len() / 3]
     let indices = words("indices.u32")?
     let rays = floats("rays.f32")?
     let points = floats("points.f32")?

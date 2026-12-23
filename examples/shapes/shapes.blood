@@ -1,7 +1,7 @@
 /// One small function for each thing bloodvh does. `Pen` stands in for however you draw.
 namespace shapes
 
-pub fn boxes(positions: [f32], indices: [u32], mut pen: Pen) fails { bloodvh.Error } {
+pub fn boxes(positions: [math.Vec3], indices: [u32], mut pen: Pen) fails { bloodvh.Error } {
     let bvh = bloodvh.Bvh.build(positions, indices)?
     bvh.for_each_box(4) { box => pen.outline(box) }
 }
@@ -20,7 +20,7 @@ pub fn reach(bvh: bloodvh.Bvh, point: math.Vec3, mut pen: Pen) {
     }
 }
 
-pub fn beat(mut bvh: bloodvh.Bvh, moved: [f32], indices: [u32], mut pen: Pen) fails { bloodvh.Error } {
+pub fn beat(mut bvh: bloodvh.Bvh, moved: [math.Vec3], indices: [u32], mut pen: Pen) fails { bloodvh.Error } {
     bvh.refit(moved, indices)?
     bvh.for_each_box(5) { box => pen.outline(box) }
 }
@@ -36,7 +36,7 @@ pub fn Pen.circle(mut pen: Pen, _middle: math.Vec3, _radius: f32) { pen.circles 
 pub fn Pen.outline(mut pen: Pen, _box: math.Aabb) { pen.boxes += 1 }
 
 test "the front page's code runs" {
-    let positions = [0.0f32, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 4.0, 0.0]
+    let positions = [math.Vec3.ZERO, math.Vec3.new(4.0, 0.0, 0.0), math.Vec3.new(4.0, 4.0, 0.0)]
     let indices = [0u32, 1, 2]
     let pen = Pen {}
     boxes(positions, indices, mut pen)?

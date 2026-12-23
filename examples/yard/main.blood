@@ -1,0 +1,101 @@
+/// Click to select, and a ball that bounces off everything. Run it with `blood run yard.main`.
+namespace yard
+
+priv const RADIUS: f32 = 0.5
+priv const STEP: f32 = 0.01
+priv const NAMES: [str; 4] = ["the ground", "a small pyramid", "a tall pyramid", "a mirrored ramp"]
+
+// A flat square, 20 across, facing up.
+priv fn ground() -> bloodvh.Bvh fails { bloodvh.Error } {
+    let corners = [math.Vec3.new(-10.0, 0.0, -10.0), math.Vec3.new(10.0, 0.0, -10.0), math.Vec3.new(10.0, 0.0, 10.0), math.Vec3.new(-10.0, 0.0, 10.0)]
+    bloodvh.Bvh.build(corners, [0u32, 2, 1, 0, 3, 2])?
+}
+
+// Four sides, no floor: 2 across and 1 high.
+priv fn pyramid() -> bloodvh.Bvh fails { bloodvh.Error } {
+    let corners = [
+        math.Vec3.new(-1.0, 0.0, -1.0), math.Vec3.new(1.0, 0.0, -1.0), math.Vec3.new(1.0, 0.0, 1.0), math.Vec3.new(-1.0, 0.0, 1.0)
+        math.Vec3.Y
+    ]
+    bloodvh.Bvh.build(corners, [1u32, 0, 4, 2, 1, 4, 3, 2, 4, 0, 3, 4])?
+}
+
+// One slope, facing up and to the left.
+priv fn ramp() -> bloodvh.Bvh fails { bloodvh.Error } {
+    let corners = [math.Vec3.new(0.0, 0.0, -2.0), math.Vec3.new(3.0, 2.0, -2.0), math.Vec3.new(3.0, 2.0, 2.0), math.Vec3.new(0.0, 0.0, 2.0)]
+    bloodvh.Bvh.build(corners, [0u32, 2, 1, 0, 3, 2])?
+}
+
+priv fn yard() -> bloodvh.Scene fails { bloodvh.Error } {
+    let tall = math.Transform.from_translation(math.Vec3.new(4.0, 0.0, 0.0)).mul(math.Transform.from_scale(math.Vec3.new(1.0, 3.0, 1.0)))
+    let mirrored = math.Transform.from_translation(math.Vec3.new(-3.0, 0.0, 0.0)).mul(math.Transform.from_scale(math.Vec3.new(-1.0, 1.0, 1.0)))
+    bloodvh.Scene.build([ground()?, pyramid()?, ramp()?], [
+        bloodvh.Instance { mesh: 0 }
+        bloodvh.Instance { mesh: 1 }
+        bloodvh.Instance { mesh: 1, to_world: tall }
+        bloodvh.Instance { mesh: 2, to_world: mirrored }
+    ])?
+}
+
+// What's under a point on screen, from a camera above and in front of the yard.
+priv fn click(scene: bloodvh.Scene, x: f32, y: f32) -> Option<bloodvh.SceneHit> {
+    let camera = math.Mat4.look_at_rh(math.Vec3.new(0.0, 6.0, 14.0), math.Vec3.ZERO, math.Vec3.Y)
+    let lens = math.Mat4.perspective_rh_zo(0.9, 1.5, 0.1, 100.0)
+    let inverse = lens.mul(camera).try_inverse() ?? math.Mat4.IDENTITY
+    scene.raycast(bloodvh.screen_ray(inverse, x, y), bloodvh.RayOptions { max_t: 1.0 })
+}
+
+// Moves the ball one step, and turns it back from anything it has sunk into. Returns what it hit.
+priv fn step(scene: bloodvh.Scene, mut place: math.Vec3, mut speed: math.Vec3) -> Option<u32> {
+    speed = speed.add(math.Vec3.new(0.0, -9.8 * STEP, 0.0))
+    place = place.add(speed.scale(STEP))
+    let deepest: Option<bloodvh.SceneClosest> = .None
+    scene.for_each_in_sphere(place, RADIUS) { c =>
+        let deeper = if deepest is .Some(d) { c.closest.distance < d.closest.distance } else { true }
+        if deeper { deepest = .Some(c) }
+        .Continue
+    }
+    let .Some(d) = deepest else { return .None }
+    let away = place.sub(d.closest.point).normalize_or_zero()
+    place = place.add(away.scale(RADIUS - d.closest.distance))
+    let into = speed.dot(away)
+    if into >= 0.0 { return .None }
+    // Loses some speed with every bounce.
+    speed = speed.sub(away.scale(into * 1.6))
+    if into < -0.5 { .Some(d.instance) } else { .None }
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, bloodvh.Error } {
+    let scene = yard()?
+    for spot in [(0.0f32, 0.05f32), (0.4, 0.2), (-0.45, 0.1), (0.0, -0.6), (0.0, 0.95)] {
+        let (x, y) = spot
+        let what = if click(scene, x, y) is .Some(found) { NAMES[found.instance.to_u64()].clone() } else { "nothing" }
+        std.sys.Stdio.write_out("click at $x, $y: $what\n")?
+    }
+    let place = math.Vec3.new(-5.0, 6.0, 0.2)
+    let speed = math.Vec3.ZERO
+    for i in 0..600 {
+        if step(scene, mut place, mut speed) is .Some(hit) {
+            let time = i.to_f32() * STEP
+            std.sys.Stdio.write_out("the ball hits ${NAMES[hit.to_u64()]} after $time s, at ${place.x}, ${place.y}, ${place.z}\n")?
+        }
+    }
+}
+
+test "clicks land where they look, and the ball never falls through" {
+    let scene = yard()?
+    assert click(scene, 0.0, -0.6) is .Some(a) && a.instance == 0
+    assert click(scene, 0.0, 0.05) is .Some(b) && b.instance == 1
+    assert click(scene, 0.0, 0.95).is_none()
+    for start in 0..12 {
+        let place = math.Vec3.new(start.to_f32() - 6.0, 6.0, 0.2)
+        let speed = math.Vec3.ZERO
+        let hits: u64 = 0
+        for _ in 0..400 {
+            if step(scene, mut place, mut speed).is_some() { hits += 1 }
+            let below = place.x.abs() < 9.5 && place.z.abs() < 9.5 && place.y < 0.3
+            assert !below
+        }
+        assert hits > 0
+    }
+}

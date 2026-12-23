@@ -15,7 +15,7 @@ priv fn coord(mut t: std.Tape, s: Space) -> f32 {
 priv fn point(mut t: std.Tape, s: Space) -> math.Vec3 { math.Vec3.new(coord(mut t, s), coord(mut t, s), coord(mut t, s)) }
 
 // Aims at a corner or an edge half the time, where a box is easiest to miss.
-priv fn aim(mut t: std.Tape, tris: [Tri], s: Space) -> math.Ray {
+priv fn aim(mut t: std.Tape, tris: [Triangle], s: Space) -> math.Ray {
     let origin = point(mut t, s)
     if tris.is_empty() || t.pick(2) == 0 { return math.Ray.new(origin, point(mut t, Space { far: 0.0, ..s })) }
     let tri = tris[t.pick(tris.len())]
@@ -23,10 +23,11 @@ priv fn aim(mut t: std.Tape, tris: [Tri], s: Space) -> math.Ray {
     math.Ray.new(origin, target.sub(origin))
 }
 
-priv fn check_queries(bvh: Bvh, tris: [Tri], mut t: std.Tape, s: Space) needs { std.test.Asserts } {
+priv fn check_queries(bvh: Bvh, tris: [Triangle], mut t: std.Tape, s: Space) needs { std.test.Asserts } {
     for _ in 0..16 {
         let ray = aim(mut t, tris, s)
         let options = RayOptions {
+            min_t: if t.pick(2) == 0 { 0.0 } else { t.pick(12).to_f32() / 8.0 }
             max_t: if t.pick(2) == 0 { std.f32.INFINITY } else { t.pick(5).to_f32() }
             only: if t.pick(3) == 0 { .Some(.Front) } else { .None }
         }
@@ -34,7 +35,7 @@ priv fn check_queries(bvh: Bvh, tris: [Tri], mut t: std.Tape, s: Space) needs { 
         let count: u64 = 0
         for i in 0..tris.len() {
             let .Some(met) = meet(ray, tris[i], i) else { continue }
-            if met.t > options.max_t || (options.only.is_some() && met.side == Side.Back) { continue }
+            if met.t > options.max_t || met.t < options.min_t || (options.only.is_some() && met.side == Side.Back) { continue }
             count += 1
             let nearer = if want is .Some(w) { met.t < w.t } else { true }
             if nearer { want = .Some(met) }
@@ -47,7 +48,10 @@ priv fn check_queries(bvh: Bvh, tris: [Tri], mut t: std.Tape, s: Space) needs { 
         }
         assert bvh.occluded(ray, options) == want.is_some()
         let seen: u64 = 0
-        bvh.for_each_hit(ray, options) { _ => seen += 1 }
+        bvh.for_each_hit(ray, options) { _ =>
+            seen += 1
+            .Continue
+        }
         assert seen == count
 
         let from = point(mut t, s)
@@ -63,21 +67,31 @@ priv fn check_queries(bvh: Bvh, tris: [Tri], mut t: std.Tape, s: Space) needs { 
         }
         let closest = bvh.closest_point(from, reach)
         assert closest.is_some() == (!tris.is_empty() && best <= reach.to_f64() * reach.to_f64())
-        if closest is .Some(c) { assert c.triangle.to_u64() == lowest && c.distance == best.sqrt().to_f32() }
+        if closest is .Some(c) {
+            let tri = tris[lowest]
+            assert c.triangle.to_u64() == lowest && c.distance == best.sqrt().to_f32()
+            // The weights lead to the same point.
+            let there = tri.a.scale(1.0 - c.u - c.v).add(tri.b.scale(c.u)).add(tri.c.scale(c.v))
+            assert there.distance(c.point) <= 0.000002 * (10.0 + c.point.length())
+        }
     }
+}
+
+priv fn plain(positions: [math.Vec3], indices: [u32]) -> Vec<Triangle> {
+    [corners(positions, indices, i.to_u32()) for i in 0..indices.len() / 3]
 }
 
 priv fn trial(mut t: std.Tape, s: Space) needs { std.test.Asserts } fails { Error } {
     let vertices = t.pick(40) + 1
-    let positions: Vec<f32> = [coord(mut t, s) for _ in 0..vertices * 3]
+    let positions = [point(mut t, s) for _ in 0..vertices]
     let indices: Vec<u32> = [t.pick(vertices).to_u32() for _ in 0..t.pick(90) * 3]
     let bvh = Bvh.build(positions, indices)?
     check_tree(bvh)
-    check_queries(bvh, load(positions, indices)?, mut t, s)
-    let moved: Vec<f32> = [coord(mut t, s) for _ in 0..vertices * 3]
+    check_queries(bvh, plain(positions, indices), mut t, s)
+    let moved = [point(mut t, s) for _ in 0..vertices]
     bvh.refit(moved, indices)?
     check_tree(bvh)
-    check_queries(bvh, load(moved, indices)?, mut t, s)
+    check_queries(bvh, plain(moved, indices), mut t, s)
 }
 
 test "queries match plain triangle math on whole numbers" (seed: u64, mut t: std.Tape) {
@@ -103,14 +117,21 @@ priv fn cross(a: Vec3d, b: Vec3d) -> Vec3d {
     Vec3d { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
 }
 
+priv fn edge_sq(p: Vec3d, a: Vec3d, b: Vec3d) -> f64 {
+    let s = along(p, a, b)
+    let ab = less(b, a)
+    let gap = less(p, Vec3d { x: a.x + ab.x * s, y: a.y + ab.y * s, z: a.z + ab.z * s })
+    dot(gap, gap)
+}
+
 // The same answer the long way round: the nearest edge, or the foot of the perpendicular if it
 // lands inside.
-priv fn plain_distance(tri: Tri, point: math.Vec3) -> f64 {
+priv fn plain_distance(tri: Triangle, point: math.Vec3) -> f64 {
     let p = wide(point)
     let a = wide(tri.a)
     let b = wide(tri.b)
     let c = wide(tri.c)
-    let best = near_on_edge(p, a, b).distance_sq.min(near_on_edge(p, b, c).distance_sq).min(near_on_edge(p, c, a).distance_sq)
+    let best = edge_sq(p, a, b).min(edge_sq(p, b, c)).min(edge_sq(p, c, a))
     let n = cross(less(b, a), less(c, a))
     let inside = dot(n, cross(less(b, a), less(p, a))) > 0.0
         && dot(n, cross(less(c, b), less(p, b))) > 0.0
@@ -127,8 +148,8 @@ test "the nearest point on a triangle, found two ways" (seed: u64, mut t: std.Ta
         let b = if t.pick(8) == 0 { a } else { point(mut t, s) }
         let c = if t.pick(8) == 0 { b } else { point(mut t, s) }
         let from = point(mut t, s)
-        let near = nearest_on(Tri { a, b, c }, from)
-        assert (near.distance_sq.sqrt() - plain_distance(Tri { a, b, c }, from)).abs() < 0.000000001
+        let near = nearest_on(Triangle { a, b, c }, from)
+        assert (near.distance_sq.sqrt() - plain_distance(Triangle { a, b, c }, from)).abs() < 0.000000001
     }
 }
 
@@ -175,7 +196,7 @@ test "a ray meets a triangle exactly when whole-number math says so" (seed: u64,
             let across = whole_dot(n, whole_cross(whole_sub(q, p), whole_sub(from, p))) * slope + whole_dot(n, whole_cross(whole_sub(q, p), dir)) * height
             if slope != 0 && (across < 0) != (slope < 0) && across != 0 { want = false }
         }
-        let got = meet(math.Ray.new(whole_vec(from), whole_vec(dir)), Tri { a: whole_vec(a), b: whole_vec(b), c: whole_vec(c) }, 0)
+        let got = meet(math.Ray.new(whole_vec(from), whole_vec(dir)), Triangle { a: whole_vec(a), b: whole_vec(b), c: whole_vec(c) }, 0)
         assert got.is_some() == want
         if got is .Some(met) {
             assert (met.t.to_f64() - height.to_f64() / slope.to_f64()).abs() < 0.000001 * (1.0 + met.t.to_f64())
@@ -189,16 +210,16 @@ test "no ray slips out of a closed mesh through an edge or a corner" (seed: u64,
     // A lumpy ball: rings of points around the origin, joined up, with a cap at each end.
     let rings: u64 = 6
     let around: u64 = 8
-    let positions: Vec<f32> = []
+    let positions: Vec<math.Vec3> = []
     for ring in 0..rings {
         for step in 0..around {
             let up = 3.14159265 * (ring + 1).to_f32() / (rings + 1).to_f32()
             let turn = 6.2831853 * step.to_f32() / around.to_f32()
             let r = 1.0 + t.pick(1000).to_f32() / 997.0
-            for x in [up.sin() * turn.cos() * r, up.cos() * r, up.sin() * turn.sin() * r] { positions.push(x) }
+            positions.push(math.Vec3.new(up.sin() * turn.cos() * r, up.cos() * r, up.sin() * turn.sin() * r))
         }
     }
-    for y in [1.7f32, -1.3] { for x in [0.0f32, y, 0.0] { positions.push(x) } }
+    for y in [1.7f32, -1.3] { positions.push(math.Vec3.new(0.0, y, 0.0)) }
     let top = (rings * around).to_u32()
     let indices: Vec<u32> = []
     for step in 0..around {

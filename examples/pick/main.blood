@@ -2,7 +2,10 @@ namespace pick
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, bloodvh.Error } {
     // A square made of two triangles, lying flat at height 0.
-    let positions = [0.0f32, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 0.0, 4.0, 0.0, 0.0, 4.0]
+    let positions = [
+        math.Vec3.new(0.0, 0.0, 0.0), math.Vec3.new(4.0, 0.0, 0.0)
+        math.Vec3.new(4.0, 0.0, 4.0), math.Vec3.new(0.0, 0.0, 4.0)
+    ]
     let indices = [0u32, 2, 1, 0, 3, 2]
     let bvh = bloodvh.Bvh.build(positions, indices)?
 
