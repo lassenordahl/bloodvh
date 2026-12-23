@@ -16,3 +16,7 @@ Then `blood map --sig 'bloodvh.*'` lists the API, and `blood show --docs bloodvh
 - [Scene example](https://raw.githubusercontent.com/lassenordahl/bloodvh/main/examples/yard/main.blood): click on objects, and bounce a ball off them
 - [Changelog](https://raw.githubusercontent.com/lassenordahl/bloodvh/main/CHANGELOG.md)
 - [Source](https://github.com/lassenordahl/bloodvh)
+
+## Related
+
+- [bleeding-earcut](https://lassenordahl.github.io/bleeding-earcut/llms.txt): cuts polygons into triangles, flat or in 3D, and extrudes them into meshes that bloodvh can use
