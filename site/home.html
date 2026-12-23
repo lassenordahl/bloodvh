@@ -1,14 +1,10 @@
 <main class="stage">
+<div class="words">
 <header>
 <h1>bloodvh</h1>
 <p>Fast raycasts and closest-point queries on triangle meshes, for <a href="https://blood-lang.org">Blood</a>.</p>
 <p><a href="./docs/">Docs</a> · <a href="https://github.com/lassenordahl/bloodvh">GitHub</a></p>
 </header>
-<figure class="scene">
-<div><canvas data-arteries="2" data-cells="7" tabindex="0" role="img" aria-label="A thick artery that splits and beats, with red blood cells around it, drawn by casting rays through bloodvh. Drag or use the arrow keys to turn it."></canvas></div>
-<label>Boxes <input type="range" min="0" max="9" value="3"> <output>4</output></label>
-</figure>
-<div>
 <ol class="steps">
 <li class="is-on" data-show="0"><h2><button aria-pressed="true">Build</button></h2>
 <p>Split the mesh into boxes inside boxes.</p>
@@ -24,6 +20,10 @@
 </ol>
 <p class="ld-caption">500,000 triangles, one thread. <a href="./docs/#speed">Details</a></p>
 </div>
+<figure class="scene">
+<canvas data-arteries="2" data-cells="7" tabindex="0" role="img" aria-label="A thick artery that splits and beats, with red blood cells around it, drawn by casting rays through bloodvh. Drag or use the arrow keys to turn it."></canvas>
+<label>Boxes <input type="range" min="0" max="9" value="3"> <output>4</output></label>
+</figure>
 </main>
 <div class="shapes">
 {code pick}<figure><canvas data-arteries="2" data-cells="3" data-show="7" data-boxes="0" role="img" aria-label="The triangle under the pointer, and which way it faces"></canvas></figure>

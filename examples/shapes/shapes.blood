@@ -10,26 +10,31 @@ pub fn pick(
     let ray = bloodvh.screen_ray(inverse, mouse.x, mouse.y)
     let .Some(hit) = bvh.raycast(ray) else { return .None }
 
-    // Step back a little, so that a marker there isn't half buried.
+    // Step back a little, so a marker isn't half buried.
     let back = ray.dir.normalize_or_zero().scale(-0.1)
     .Some(ray.at(hit.t).add(back))
 }
 
 // Can these two points see each other?
-pub fn can_see(bvh: bloodvh.Bvh, from: math.Vec3, to: math.Vec3) -> bool {
+pub fn can_see(
+    bvh: bloodvh.Bvh,
+    from: math.Vec3,
+    to: math.Vec3,
+) -> bool {
     let ray = math.Ray.new(from, to.sub(from))
 
-    // `t` is 1 at the far point. Stop just short of it, because it may
-    // be on the mesh.
-    !bvh.occluded(ray, bloodvh.RayOptions { max_t: 0.999 })
+    // `t` is 1 at the far point. Stop just short of it.
+    let limits = bloodvh.RayOptions { max_t: 0.999 }
+    !bvh.occluded(ray, limits)
 }
 
-// Move a blood cell without letting it through the artery's wall.
+// Move a blood cell, but not through the artery's wall.
 pub fn drift(bvh: bloodvh.Bvh, mut cell: Cell, seconds: f32) {
     cell.at = cell.at.add(cell.speed.scale(seconds))
 
-    // Nothing within its radius means it isn't touching anything.
-    let .Some(near) = bvh.closest_point(cell.at, cell.radius) else { return }
+    // Is any of the wall within the cell's radius?
+    let touching = bvh.closest_point(cell.at, cell.radius)
+    let .Some(near) = touching else { return }
 
     // Push it back until it only just touches.
     let out = cell.at.sub(near.point).normalize_or_zero()
@@ -45,11 +50,9 @@ pub fn beat(
 ) fails { bloodvh.Error } {
     let moved = rest.to_vec()
     for vertex in 0..rest.len() / 3 {
-        let pulse = std.f32.sin(rest[vertex * 3] - time * 3.0).max(0.0)
-        moved[vertex * 3 + 1] *= 1.0 + 0.2 * pulse
-        moved[vertex * 3 + 2] *= 1.0 + 0.2 * pulse
+        let pulse = std.f32.sin(rest[vertex * 3] - time * 3.0)
+        moved[vertex * 3 + 1] *= 1.0 + 0.2 * pulse.max(0.0)
     }
-    // Much cheaper than building it again.
     bvh.refit(moved, indices)?
 }
 

@@ -48,11 +48,8 @@ pub fn Scene.new(arteries: u64, cells: u64) -> Scene fails { bloodvh.Error } {
     let artery = Artery.new(arteries, cells)
     let positions = artery.positions(0.0)
     let bvh = bloodvh.Bvh.build(positions, artery.indices)?
-    // Leave room to move, and for rays to start above the mesh.
-    let around = bvh.bounds()
-    if arteries == 0 { around = around.expand(math.Vec3.new(-4.8, -2.8, -2.1)).expand(math.Vec3.new(4.8, 2.8, 2.1)) }
-    let room = math.Aabb.new(around.min.sub(math.Vec3.new(0.4, 0.4, 0.3)), around.max.add(math.Vec3.new(0.4, 0.4, 0.3)))
-    room.max.z = room.max.z.max(2.9)
+    // Cells alone get a smaller room.
+    let room = if arteries == 0 { math.Aabb.new(math.Vec3.new(-4.9, -3.2, -2.3), math.Vec3.new(4.9, 3.2, 2.3)) } else { ROOM }
     Scene { artery, positions, bvh, room, turn: DIAGONAL.x, tilt: DIAGONAL.y }
 }
 
@@ -139,10 +136,10 @@ pub fn Scene.box_count(s: Scene) -> u64 {
 
 // Gaps in the mesh where the closest point is asked for, one after another.
 priv const ASKED: [math.Vec3; 4] = [
-    math.Vec3 { x: 0.8, y: 2.2, z: 2.0 },
-    math.Vec3 { x: 2.4, y: -0.8, z: 2.0 },
-    math.Vec3 { x: 0.6, y: -2.4, z: 2.0 },
-    math.Vec3 { x: -3.0, y: -0.4, z: 1.2 },
+    math.Vec3 { x: 0.6, y: 2.2, z: 1.8 },
+    math.Vec3 { x: 2.4, y: -0.4, z: 1.8 },
+    math.Vec3 { x: 0.2, y: -2.3, z: 1.8 },
+    math.Vec3 { x: -2.8, y: 1.2, z: 1.8 },
 ]
 priv const ASK_SECONDS: f32 = 3.6
 
@@ -205,5 +202,5 @@ priv fn across(s: Scene) -> math.Ray {
 priv fn picked(s: Scene) -> math.Ray {
     if s.pointer is .Some(p) { return bloodvh.screen_ray(s.inverse, p.x, p.y) }
     let along = 4.0 * std.f32.sin(s.time * 0.4)
-    math.Ray.new(s.eye, math.Vec3.new(along, along * 0.55 - 0.7, 0.5).sub(s.eye))
+    math.Ray.new(s.eye, math.Vec3.new(along, along * 0.55 - 0.3, 0.5).sub(s.eye))
 }
