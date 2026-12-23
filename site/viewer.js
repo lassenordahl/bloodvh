@@ -53,6 +53,11 @@ function choose(step) {
 }
 for (const step of steps) step.addEventListener("click", () => choose(step));
 
+const slider = document.querySelector(".scene input");
+slider.addEventListener("input", () => send(canvases[0], { boxes: slider.valueAsNumber }));
+worker.onmessage = ({ data }) => (document.querySelector(".scene output").textContent = data.boxes);
+send(canvases[0], { boxes: slider.valueAsNumber }); // the browser may remember where it was
+
 // On a phone the scene stays put while the steps scroll under it, so scrolling picks the step.
 const narrow = matchMedia("(max-width: 900px)");
 const passing = new IntersectionObserver(

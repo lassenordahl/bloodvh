@@ -21,6 +21,7 @@ onmessage = async ({ data }) => {
   if (data.orbit) blood.view_orbit(scene.view, ...data.orbit);
   if (data.point) blood.view_point(scene.view, ...data.point);
   if ("show" in data) blood.view_show(scene.view, data.show);
+  if ("boxes" in data) postMessage({ boxes: blood.view_boxes(scene.view, data.boxes) });
   if ("visible" in data) scene.visible = data.visible;
   if ("still" in data) scene.still = data.still;
 };

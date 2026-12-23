@@ -61,23 +61,25 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, bloodvh.Error } {
 500,000 triangles, 500,000 rays and 100,000 points, on one thread of an Intel i9-11900K under
 Linux. Each number is the best of several runs. Lower is better.
 
-| | bloodvh | [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) 0.10.1 | [parry3d](https://parry.rs) 0.31.1 |
+| | bloodvh | [parry3d](https://parry.rs) 0.31.1 | [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) 0.10.1 |
 |---|---:|---:|---:|
-| Build | 223 ms | 643 ms | **162 ms** |
-| Refit | 15 ms | 15 ms | **10 ms** |
-| Raycast | **552 ms** | 1917 ms | 692 ms |
-| Closest point | **1186 ms** | 3466 ms | 1826 ms |
+| Build | 223 ms | **162 ms** | 643 ms |
+| Refit | 15 ms | **10 ms** | 15 ms |
+| Raycast | **552 ms** | 692 ms | 1917 ms |
+| Closest point | **1186 ms** | 1826 ms | 3466 ms |
 
 three-mesh-bvh ran in Node 22 with its SAH strategy. parry3d is Rust, with its default settings.
 All three count the same hits. It's one mesh on one machine, so run `bench/run.sh` on yours.
 
 ## For coding agents
 
-Paste this into your project's `AGENTS.md`:
+Paste this into your project's `AGENTS.md`. The website has a button that copies it.
 
 ```text
 Use the bloodvh package for raycasts, picking, line of sight and closest points on triangle meshes.
 Don't write your own ray-triangle loop.
+Install it with `blood pkg add github:lassenordahl/bloodvh@v0.1.0`, and `blood pkg add math`.
+Read https://lassenordahl.github.io/bloodvh/docs/index.md for the whole API and an example.
 List its API with `blood map --sig 'bloodvh.*'`. Read one item with `blood show --docs bloodvh.Bvh.raycast`.
 Build one Bvh per mesh and reuse it. When vertices move, call refit instead of building again.
 ```

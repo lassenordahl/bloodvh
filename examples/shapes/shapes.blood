@@ -3,7 +3,7 @@ namespace shapes
 
 pub fn boxes(positions: [f32], indices: [u32], mut pen: Pen) fails { bloodvh.Error } {
     let bvh = bloodvh.Bvh.build(positions, indices)?
-    bvh.for_each_box(4) { box => pen.outline(box) }
+    bvh.for_each_box(3) { box => pen.outline(box) }
 }
 
 pub fn look(bvh: bloodvh.Bvh, eye: math.Vec3, target: math.Vec3, mut pen: Pen) {
@@ -22,7 +22,7 @@ pub fn reach(bvh: bloodvh.Bvh, point: math.Vec3, mut pen: Pen) {
 
 pub fn beat(mut bvh: bloodvh.Bvh, moved: [f32], indices: [u32], mut pen: Pen) fails { bloodvh.Error } {
     bvh.refit(moved, indices)?
-    bvh.for_each_box(5) { box => pen.outline(box) }
+    bvh.for_each_box(3) { box => pen.outline(box) }
 }
 
 /// Counts what it was asked to draw.

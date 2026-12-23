@@ -6,7 +6,7 @@ priv struct Run { library: str, what: str, ms: f64, check: f64 }
 
 // One bar per library. The slowest is full width, and the others are to scale.
 priv fn bars(results: str, what: str) -> str fails { Problem } {
-    let names = ["bloodvh", "three-mesh-bvh", "parry3d"]
+    let names = ["bloodvh", "parry3d", "three-mesh-bvh"]
     let times: Vec<f64> = [0.0f64, 0.0, 0.0]
     for line in results.lines() {
         if line.is_empty() { continue }

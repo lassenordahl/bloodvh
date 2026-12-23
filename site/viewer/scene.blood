@@ -10,6 +10,8 @@ pub struct Scene {
     priv positions: Vec<f32>
     priv bvh: bloodvh.Bvh
     pub show: Show = .Boxes
+    // How many levels of the tree's boxes to split into. 0 draws none, and 1 the box around it all.
+    pub boxes: u64 = 4
     priv time: f32 = 0.0
 
     priv distance: f32 = 14.0
@@ -26,6 +28,8 @@ pub struct Scene {
     priv cell: u64 = 1
     priv light: Vec<f32> = []
     priv depth: Vec<f32> = []
+    // How much of the closest-point ball's rim is in front of each cell.
+    priv rim: Vec<f32> = []
 }
 
 /// `arteries` and `cells` are `Artery.new`'s.
@@ -33,7 +37,8 @@ pub fn Scene.new(arteries: u64, cells: u64) -> Scene fails { bloodvh.Error } {
     let artery = Artery.new(arteries, cells)
     let positions = artery.positions(0.0)
     let bvh = bloodvh.Bvh.build(positions, artery.indices)?
-    Scene { artery, positions, bvh }
+    // Cells alone take up less room than arteries.
+    Scene { artery, positions, bvh, distance: if arteries == 0 { 10.5 } else { 14.0 } }
 }
 
 pub fn Scene.resize(mut s: Scene, width: u64, height: u64, cell: u64) {
@@ -42,6 +47,7 @@ pub fn Scene.resize(mut s: Scene, width: u64, height: u64, cell: u64) {
     s.cell = cell
     s.light = [0.0f32 for _ in 0..columns(s) * rows(s)]
     s.depth = [0.0f32 for _ in 0..columns(s) * rows(s)]
+    s.rim = [0.0f32 for _ in 0..columns(s) * rows(s)]
     s.orbit(0.0, 0.0)
 }
 
@@ -70,19 +76,63 @@ pub fn Scene.move_to(mut s: Scene, time: f32) fails { bloodvh.Error } {
     s.bvh.refit(s.positions, s.artery.indices)?
 }
 
+pub fn Scene.box_count(s: Scene) -> u64 {
+    let count: u64 = 0
+    if s.boxes > 0 { s.bvh.for_each_box(s.boxes - 1) { _ => count += 1 } }
+    count
+}
+
 // A point that circles in front of the artery.
-priv fn circling(s: Scene, speed: f32) -> math.Vec3 {
-    let (sin, cos) = std.f32.sin_cos(s.time * speed)
-    math.Vec3.new(cos * 3.3 + 0.4, sin * 2.6, 3.0)
+priv fn circling(s: Scene) -> math.Vec3 {
+    let (sin, cos) = std.f32.sin_cos(s.time * 0.35)
+    math.Vec3.new(cos * 3.3 + 0.4, sin * 2.6, 3.0).scale(s.distance / 14.0)
+}
+
+// Gaps in the mesh where the closest point is asked for, one after another.
+priv const ASKED: [math.Vec3; 4] = [
+    math.Vec3 { x: 0.8, y: 2.2, z: 2.0 },
+    math.Vec3 { x: 2.4, y: -0.8, z: 2.0 },
+    math.Vec3 { x: 0.6, y: -2.4, z: 2.0 },
+    math.Vec3 { x: -3.0, y: -0.4, z: 1.2 },
+]
+priv const ASK_SECONDS: f32 = 3.6
+
+@derive(Copy)
+priv struct Ask { point: math.Vec3, grown: f32 }
+
+// Where the closest point is asked for, and how far its ball has grown, from 0 to 1. The pointer
+// moves it, just in front of whatever is there.
+priv fn asked(s: Scene) -> Ask {
+    if s.pointer is .Some(p) {
+        let ray = bloodvh.screen_ray(s.inverse, p.x, p.y)
+        let ahead = ray.dir.normalize_or_zero()
+        let toward = ray.origin.neg().normalize_or_zero()
+        let far = ray.origin.length() / ahead.dot(toward)
+        if s.bvh.raycast(math.Ray.new(ray.origin, ahead)) is .Some(hit) { far = far.min(hit.t - 0.9) }
+        return Ask { point: ray.origin.add(ahead.scale(far)), grown: 1.0 }
+    }
+    let turn = s.time / ASK_SECONDS
+    let which = turn.to_u64()
+    let part = turn - which.to_f32()
+    let from = ASKED[which % ASKED.len()]
+    // Grow, hold, then shrink and move on.
+    let move_on = smooth((part - 0.84) / 0.16)
+    Ask { point: from.lerp(ASKED[(which + 1) % ASKED.len()], move_on), grown: smooth(part / 0.35) * (1.0 - smooth((part - 0.78) / 0.08)) }
 }
 
 // From a circling point toward what the pointer is on, or toward the middle.
 priv fn shown_ray(s: Scene) -> math.Ray {
-    let from = circling(s, 0.35)
+    let from = circling(s)
     let target = math.Vec3.new(0.0 - from.x * 0.5, from.y * -0.5, 0.0)
     if s.pointer is .Some(p) {
         let ray = bloodvh.screen_ray(s.inverse, p.x, p.y)
         if s.bvh.raycast(ray) is .Some(hit) { target = ray.at(hit.t) }
     }
     math.Ray.new(from, target.sub(from))
+}
+
+// 0 below 0, 1 above 1, and an even curve between them.
+priv fn smooth(x: f32) -> f32 {
+    let t = x.max(0.0).min(1.0)
+    t * t * (3.0 - 2.0 * t)
 }

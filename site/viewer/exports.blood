@@ -35,7 +35,16 @@ pub fn show(view: u64, what: u32) {
     }
 }
 
-/// Aims the ray at what's under the pointer. `x` and `y` run from -1 to 1; anything outside
+/// Splits the drawn boxes this many times, or draws none if 0. Returns how many there are.
+@export("view_boxes")
+pub fn boxes(view: u64, levels: u32) -> u32 {
+    std.hot.with_box_mut<Scene, u32>(view) { mut s =>
+        s.boxes = levels.to_u64()
+        s.box_count().to_u32()
+    }
+}
+
+/// Aims the ray at what's under the pointer, or puts the closest point's ball there. `x` and `y` run from -1 to 1; anything outside
 /// lets go.
 @export("view_point")
 pub fn point(view: u64, x: f32, y: f32) {

@@ -1,28 +1,31 @@
 /* The one color, from blood-lang.org. It marks bloodvh, and the arteries are drawn in it. */
-:root { --red: #ff4258; --line: 2px solid var(--ld-rule); }
+:root { --red: #ff4258; }
 
-/* Front page: a big outlined scene on the left, the steps on the right. */
+.copy { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+
+/* Front page: the steps on the left, and the scene they're about on the right. */
 .stage, .shapes { width: min(1240px, 100% - 2 * var(--ld-gutter)); margin-inline: auto; }
-.stage { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 40px; padding: 40px 0 64px; }
-.scene { margin: 0; border: var(--line); background: var(--ld-bg); }
-.scene > canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; image-rendering: pixelated; }
-.scene > canvas:active { cursor: grabbing; }
-.stage > .scene { position: sticky; top: 40px; height: min(calc(100vh - 80px), 860px); box-sizing: border-box; }
-.side { display: flex; flex-direction: column; gap: 24px; }
-.side > header { display: flex; flex-direction: column; gap: 8px; }
+.stage { display: grid; grid-template: auto 1fr / 320px minmax(0, 1fr); gap: 32px 48px; padding: 40px 0 48px; }
+.stage > header { display: flex; flex-direction: column; gap: 10px; }
+.stage h1 { font-size: 2.5rem; line-height: 1; }
+.scene { grid-area: 1 / 2 / 3 / 3; position: sticky; top: 40px; display: flex; flex-direction: column; gap: 12px; height: min(calc(100vh - 80px), 860px); margin: 0; }
+.scene > div { flex: 1; min-height: 0; border: 2px solid var(--ld-rule); }
+.scene > label { display: grid; grid-template-columns: auto 1fr 3ch; align-items: center; gap: 12px; font-size: var(--ld-ui); }
+.scene input { width: 100%; margin: 0; accent-color: var(--ld-ink); }
+.scene output { text-align: right; }
+canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; image-rendering: pixelated; }
+canvas:active { cursor: grabbing; }
 
-.steps { list-style: none; margin: 0; padding: 0; border: var(--line); }
-.steps > li { padding: 14px 16px; cursor: pointer; }
-.steps > li + li { border-top: var(--line); }
+.steps { display: flex; flex-direction: column; gap: 24px; list-style: none; margin: 0; padding: 0; }
+.steps > li { cursor: pointer; }
 .steps h2 { margin-bottom: 6px; }
 .steps button { padding: 0; border: 0; background: none; color: inherit; font: 700 var(--ld-h2) var(--ld-font); cursor: pointer; }
-.steps button::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border: 1px solid var(--ld-rule); box-sizing: border-box; }
-.steps .is-on button::before { background: var(--red); border-color: var(--red); }
-.steps > li:not(.is-on):hover { background: var(--ld-hover); }
+.steps li:hover button { text-decoration: underline; }
+.steps .is-on button { color: var(--red); }
 
-.bars { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 4px 10px; margin-top: 12px; font-size: var(--ld-tiny); }
+.bars { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 4px 10px; margin-top: 10px; font-size: var(--ld-tiny); }
 .bars > span:nth-child(3n) { text-align: right; font-variant-numeric: tabular-nums; }
-.bar { height: 8px; border: 1px solid var(--ld-rule); }
+.bar { height: 6px; background: var(--ld-hover); }
 /* Every bar grows at the same speed, so the fastest library finishes first. */
 .bar > i { display: block; width: calc(var(--part) * 100%); height: 100%; background: var(--ld-ink); transform: scaleX(0); transform-origin: left; transition: transform calc(var(--part) * 1.6s) linear; }
 .bar:nth-child(2) > i { background: var(--red); }
@@ -30,11 +33,16 @@
 @media (prefers-reduced-motion: reduce) { .bar > i { transition: none; } }
 
 /* Code on the left, what it draws on the right. */
-.shapes { display: grid; grid-template-columns: minmax(0, 1fr) 340px; border: var(--line); box-sizing: border-box; margin-bottom: 64px; }
-.shapes > pre { margin: 0; padding: 24px; background: none; align-self: center; line-height: 1.7; }
-.shapes > .scene { border: 0; border-left: var(--line); aspect-ratio: 1; }
-.shapes > :nth-child(n + 3) { border-top: var(--line); }
-.shapes > pre:nth-child(n + 3) { align-self: stretch; display: grid; align-items: center; }
+.shapes { display: grid; grid-template-columns: minmax(0, 1fr) 345px; align-items: center; gap: 8px 24px; margin-bottom: 48px; }
+.shapes > pre { justify-self: start; box-sizing: border-box; max-width: 100%; margin: 0; line-height: 1.7; }
+.shapes > figure { height: 230px; margin: 0; }
+
+@media (max-width: 900px) {
+  .stage { display: flex; flex-direction: column; gap: 24px; padding-top: 24px; }
+  .scene { top: 0; z-index: 1; height: 54vh; padding-bottom: 12px; background: var(--ld-bg); }
+  .shapes { grid-template-columns: minmax(0, 1fr); }
+  .shapes > pre { font-size: var(--ld-ui); }
+}
 
 pre .k { color: var(--red); }
 pre .c { color: var(--ld-ink-3); }
