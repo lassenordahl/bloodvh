@@ -26,5 +26,18 @@ priv fn bars(results: str, what: str) -> str fails { Problem } {
         out.push("<span>${names[i]}</span><span class=\"bar\"><i style=\"--part:${part.to_f64() / 1000.0}\"></i></span><span>${times[i].round().to_u64()} ms</span>")
     }
     out.push("</div>")
+    let work = match what {
+        "build" => "Time to build a tree over 500,000 triangles"
+        "raycast" => "Time to cast 500,000 rays at 500,000 triangles"
+        "closest_point" => "Time to find the closest point 100,000 times on 500,000 triangles"
+        _ => "Time for all of that together"
+    }
+    out.push("<p class=\"faster\">$work. Lower is better.<br>bloodvh is ${against(times[1], times[0])} parry3d and ${against(times[2], times[0])} three-mesh-bvh.</p>")
     out
+}
+
+// How bloodvh compares with another library, to one decimal place: `1.3× as fast as`.
+priv fn against(theirs: f64, ours: f64) -> str {
+    let tenths = (theirs / ours * 10.0).round().to_u64()
+    "${tenths / 10}.${tenths % 10}× as fast as"
 }
