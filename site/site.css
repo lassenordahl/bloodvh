@@ -1,8 +1,6 @@
 /* The one color, from blood-lang.org. It marks bloodvh, and the arteries are drawn in it. */
 :root { --red: #ff4258; }
 
-.copy { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
-
 /* Front page: the steps on the left, and the scene they're about on the right. */
 .stage, .shapes { width: min(1240px, 100% - 2 * var(--ld-gutter)); margin-inline: auto; }
 .stage { display: grid; grid-template: auto 1fr / 320px minmax(0, 1fr); gap: 32px 48px; padding: 40px 0 48px; }

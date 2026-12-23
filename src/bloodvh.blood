@@ -68,6 +68,9 @@ pub struct Closest {
 
 /// Builds a tree from packed `x, y, z` positions and three indices per triangle.
 ///
+/// Build one per mesh and keep it for every query. When vertices move, call `refit` instead of
+/// building again.
+///
 /// ```blood
 /// let bvh = bloodvh.Bvh.build(positions, indices)?
 /// if bvh.raycast(ray) is .Some(hit) { select(hit.triangle) }

@@ -71,19 +71,6 @@ Linux. Each number is the best of several runs. Lower is better.
 three-mesh-bvh ran in Node 22 with its SAH strategy. parry3d is Rust, with its default settings.
 All three count the same hits. It's one mesh on one machine, so run `bench/run.sh` on yours.
 
-## For coding agents
-
-Paste this into your project's `AGENTS.md`. The website has a button that copies it.
-
-```text
-Use the bloodvh package for raycasts, picking, line of sight and closest points on triangle meshes.
-Don't write your own ray-triangle loop.
-Install it with `blood pkg add github:lassenordahl/bloodvh@v0.1.0`, and `blood pkg add math`.
-Read https://lassenordahl.github.io/bloodvh/docs/index.md for the whole API and an example.
-List its API with `blood map --sig 'bloodvh.*'`. Read one item with `blood show --docs bloodvh.Bvh.raycast`.
-Build one Bvh per mesh and reuse it. When vertices move, call refit instead of building again.
-```
-
 ## Versions
 
 Tested with Blood 0.0.19. 0.1.x releases only add and fix; anything that breaks your code waits

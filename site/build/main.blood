@@ -23,7 +23,6 @@ pub fn main() -> u8 needs { std.sys.Host } {
 
 priv fn build() needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
     let readme = std.sys.Fs.read_text("README.md")?
-    let agents = escape(between(readme, "```text\n", "```")?).replace("\"", "&quot;")
     let page = std.sys.Fs.read_text("site/page.html")?
     std.sys.Fs.make_dir_all("site/dist/docs")?
 
@@ -32,23 +31,16 @@ priv fn build() needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malfo
     for what in ["build", "raycast", "closest_point", "refit", "total"] { home = home.replace("{bars $what}", bars(runs, what)?) }
     let shapes = std.sys.Fs.read_text("examples/shapes/shapes.blood")?
     for name in ["boxes", "look", "reach", "beat"] { home = home.replace("{code $name}", highlight(function(shapes, name)?)) }
-    write("site/dist/index.html", fill(page, Page { title: "bloodvh", root: "./", body: home.replace("{agents}", agents) }))?
+    write("site/dist/index.html", fill(page, Page { title: "bloodvh", root: "./", body: home }))?
 
     let example = std.sys.Fs.read_text("examples/pick/main.blood")?
     if !readme.contains(example) { fail Problem { what: "the README's example isn't examples/pick/main.blood" } }
     // The page has its own title and links, so start at the first section.
     let start = readme.find("## Install") catch { std.NotFound => fail Problem { what: "the README has no Install section" } }
     let docs = "${readme[start..readme.len()]}\n${reference(std.sys.Fs.read_text("src/bloodvh.blood")?)}"
-    let body = std.sys.Fs.read_text("site/docs.html")?.replace("{agents}", agents).replace("{body}", html(docs))
+    let body = std.sys.Fs.read_text("site/docs.html")?.replace("{body}", html(docs))
     write("site/dist/docs/index.html", fill(page, Page { title: "bloodvh docs", root: "../", body }))?
     write("site/dist/docs/index.md", docs)?
-}
-
-// What's between the first `open` and the `close` after it.
-priv fn between(text: str, open: str, close: str) -> str fails { Problem } {
-    let start = (text.find(open) catch { std.NotFound => fail Problem { what: "the README has no text block for agents" } }) + open.len()
-    let end = text.find_from(close, start) catch { std.NotFound => fail Problem { what: "the README's text block for agents never ends" } }
-    text[start..end].clone()
 }
 
 priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
