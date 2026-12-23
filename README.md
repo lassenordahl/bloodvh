@@ -116,7 +116,7 @@ for 0.2.0. See the [changelog](https://github.com/lassenordahl/bloodvh/blob/main
 
 [MIT](https://github.com/lassenordahl/bloodvh/blob/main/LICENSE)
 
-## Bilateral Vestibular Hypofunction
+## [Bilateral Vestibular Hypofunction](https://en.wikipedia.org/wiki/Bilateral_vestibular_hypofunction)
 
 The other BVH! It's when the balance organs in both inner ears work poorly, which makes it hard to
 stay steady and to see clearly while moving. bloodvh only helps with triangles.

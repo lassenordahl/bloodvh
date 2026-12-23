@@ -29,8 +29,8 @@ priv fn build() needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malfo
     let home = std.sys.Fs.read_text("site/home.html")?
     let runs = std.sys.Fs.read_text("bench/results.jsonl")?
     for what in ["build", "raycast", "closest_point", "total"] { home = home.replace("{bars $what}", bars(runs, what)?) }
-    let other = section(readme, "Bilateral Vestibular Hypofunction")?
-    home = home.replace("{other}", html(other))
+    let other = section(readme, "[Bilateral Vestibular Hypofunction](https://en.wikipedia.org/wiki/Bilateral_vestibular_hypofunction)")?
+    home = home.replace("{other}", section_html(other))
     let shapes = std.sys.Fs.read_text("examples/shapes/shapes.blood")?
     for name in ["pick", "can_see", "drift", "beat"] { home = home.replace("{code $name}", highlight(function(shapes, name)?)) }
     write("site/dist/index.html", fill(page, Page { title: "bloodvh", root: "./", body: home }))?
