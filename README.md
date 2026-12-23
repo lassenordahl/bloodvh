@@ -92,6 +92,18 @@ one to click on objects and bounce a ball off them.
 - A triangle with a NaN or infinite corner is never found.
 - Ties go to the lowest triangle number, so the same question always gets the same answer.
 
+## Related libraries
+
+These also work with shapes, maps and meshes in Blood:
+
+- [bleeding-earcut](https://lassenordahl.github.io/bleeding-earcut/) cuts polygons into triangles, flat
+  or in 3D, and pulls them up into solids. `Bvh.build` takes the mesh that `extrude` returns as it is.
+- [geo](https://github.com/adonm/blood-geo) reads GeoJSON, WKT and WKB, clips and joins polygons, and
+  converts between map projections.
+- [geoio](https://github.com/adonm/blood-geoio) reads and writes Shapefile, FlatGeobuf, GeoPackage and
+  other map files.
+- [pmtiles](https://github.com/adonm/blood-pmtiles) reads and writes PMTiles and MBTiles map tiles.
+
 ## Coding agents
 
 Paste this into your project's `AGENTS.md`, so that agents use bloodvh and look its API up:
