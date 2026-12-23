@@ -3,7 +3,7 @@
 
 /* Both pages share one outer width, one gap between things, and one inset inside things. */
 :root { --gap: 32px; --inset: 20px; --edge: clamp(32px, 6vh, 64px); }
-.stage, .examples, .docs { width: min(1200px, 100% - 2 * var(--gap)); margin-inline: auto; }
+.stage, .examples, .other, .docs { width: min(1200px, 100% - 2 * var(--gap)); margin-inline: auto; }
 
 /* Front page. The first row has the window to itself, in the middle of it. */
 .stage { box-sizing: border-box; display: grid; grid-template: clamp(560px, 100vh - 2 * var(--edge) - 28px, 800px) 12px / minmax(0, 5fr) minmax(0, 7fr); gap: 16px var(--gap); align-content: center; min-height: min(100vh, 1100px); padding: var(--edge) 0; }
@@ -16,6 +16,12 @@
 .examples > h2 { margin: 0 0 var(--gap); font-size: 1.5rem; font-weight: 700; line-height: 1; }
 .shapes { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); grid-auto-rows: 1fr; gap: var(--gap); }
 .shapes > pre { box-sizing: border-box; margin: 0; padding: var(--inset); font-size: var(--ld-ui); line-height: 19px; }
+
+/* The other BVH, in small print. */
+.other { box-sizing: border-box; margin-bottom: var(--edge); padding-top: 16px; border-top: 1px solid var(--ld-hover); color: var(--ld-ink-3); font-size: var(--ld-ui); line-height: 1.6; }
+.other h2 { margin: 0 0 4px; font-size: inherit; font-weight: 700; line-height: inherit; }
+.other :is(h2, p) { color: inherit; }
+.other p { max-width: 80ch; margin: 0; font-size: inherit; line-height: inherit; }
 
 /* Scenes. */
 figure { position: relative; box-sizing: border-box; min-height: 0; margin: 0; border: 2px solid var(--ld-rule); }
@@ -94,16 +100,19 @@ article th, article td { padding: 6px 16px 6px 0; }
 pre { white-space: pre-wrap; }
 
 @media (max-width: 900px) {
-  :root { --gap: 20px; --inset: 14px; --edge: 20px; }
-  .stage { display: flex; flex-direction: column; min-height: 0; }
+  :root { --gap: 20px; --inset: 14px; --edge: 28px; }
+  /* Things that go together sit close, and there's more room before each new thing. */
+  .stage { display: flex; flex-direction: column; min-height: 0; padding-bottom: 56px; }
+  .words header { gap: 12px; margin-bottom: 8px; }
   /* The scene stays in view while the steps scroll under it, which picks them, so no timer. */
   .words { display: contents; }
-  .steps { display: flex; flex-direction: column; gap: 28px; order: 3; margin: 0; padding: 0; }
+  .steps { display: flex; flex-direction: column; gap: 32px; order: 3; margin: 0; padding: 0; }
   .steps > li::after { animation: none !important; }
   .scene { position: sticky; top: 0; z-index: 1; order: 1; flex: none; height: 54vh; background: var(--ld-bg); }
-  .slider { order: 2; }
+  .slider { order: 2; margin-bottom: 16px; }
   .shapes, .docs, article section { grid-template-columns: minmax(0, 1fr); }
-  .shapes { grid-auto-rows: auto; }
+  .shapes { grid-auto-rows: auto; gap: 12px; }
+  .shapes > pre:not(:last-child) { margin-bottom: 28px; }
   .shapes > figure { height: 300px; }
   .docs aside { position: static; max-height: none; }
   .docs nav { display: block; columns: 2; }

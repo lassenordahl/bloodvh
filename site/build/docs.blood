@@ -18,7 +18,11 @@ priv fn sections(text: str) -> Vec<str> {
     out
 }
 
-priv fn heading(section: str) -> str { section.lines()[0].replace("#", "").trim().clone() }
+// A heading's words, without the link if it is one.
+priv fn heading(section: str) -> str {
+    let words = section.lines()[0].replace("#", "").trim().clone()
+    if words.starts_with("[") { words.split("](")[0].replace("[", "") } else { words }
+}
 
 // Links to every section. The API's entries sit under their headings.
 priv fn menu(docs: str) -> str {
@@ -35,7 +39,7 @@ priv fn menu(docs: str) -> str {
 
 priv fn article(docs: str) -> str {
     let out = ""
-    for part in sections(docs) { out.push("<section>\n<div>\n${html(part)}</div>\n${picture(heading(part))}</section>\n") }
+    for part in sections(docs) { out.push("<section>\n<div>\n${section_html(part)}</div>\n${picture(heading(part))}</section>\n") }
     out
 }
 
@@ -56,6 +60,15 @@ priv fn picture(name: str) -> str {
         _ => return ""
     }
     "<figure><canvas data-arteries=\"${p.arteries}\" data-cells=\"${p.cells}\" data-show=\"${p.show}\" data-boxes=\"${p.boxes}\" role=\"img\" aria-label=\"${p.about}\"></canvas></figure>\n"
+}
+
+// A section as HTML. `md` would put a linked heading's address in its id, so the link goes in after.
+priv fn section_html(section: str) -> str {
+    let first = section.lines()[0].clone()
+    if !first.contains("](") { return html(section) }
+    let name = heading(section)
+    let link = first.split("](")[1].replace(")", "")
+    html(section.replace(first, "## $name")).replace(">$name</h2>", "><a href=\"$link\">$name</a></h2>")
 }
 
 // Markdown to HTML, with the Blood in it highlighted.
