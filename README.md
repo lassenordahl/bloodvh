@@ -110,6 +110,20 @@ is better. They're the best of several runs on one thread of an Intel i9-11900K 
 three-mesh-bvh ran in Node 22 with its SAH strategy. parry3d is Rust, with its default settings.
 All three count the same hits. It's one mesh on one machine, so run `bench/run.sh` on yours.
 
+### Size
+
+What a web page downloads to build a tree, cast a ray and find a closest point. It's the same small
+program each time, built for size, and all of them give the same answers.
+
+| | Compressed (gzip) | Uncompressed |
+|---|---:|---:|
+| bloodvh, as WebAssembly | **9 KB** | **21 KB** |
+| parry3d, as WebAssembly | 16 KB | 39 KB |
+| three-mesh-bvh, as JavaScript | 77 KB | 314 KB |
+| three-mesh-bvh, if you already load three.js | 16 KB | 48 KB |
+
+A KB is 1,000 bytes. Run `bench/size/run.sh` to measure it again.
+
 ## Versions
 
 Tested with Blood 0.0.19. 0.1.x releases only add and fix; anything that breaks your code waits

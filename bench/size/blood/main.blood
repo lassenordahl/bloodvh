@@ -1,0 +1,22 @@
+/// Builds a tree, casts a ray and finds a closest point. `bench/size/rust` and
+/// `bench/size/three.mjs` do the same.
+namespace size
+
+@export("query")
+pub fn query(triangles: u32, x: f32, y: f32) -> f32 {
+    let positions: Vec<math.Vec3> = []
+    let indices: Vec<u32> = []
+    for i in 0..triangles.to_u64() {
+        let at = i.to_f32()
+        positions.push(math.Vec3.new(at, 0.0, 0.0))
+        positions.push(math.Vec3.new(at + 1.0, 0.0, 0.0))
+        positions.push(math.Vec3.new(at, 1.0, at))
+        for corner in 0..3 { indices.push((i * 3 + corner).to_u32()) }
+    }
+    let .Ok(bvh) = try bloodvh.Bvh.build(positions, indices) else { return -1.0 }
+    let from = math.Vec3.new(x, y, -5.0)
+    let sum: f32 = 0.0
+    if bvh.raycast(math.Ray.new(from, math.Vec3.Z)) is .Some(hit) { sum += hit.t }
+    if bvh.closest_point(from) is .Some(near) { sum += near.distance }
+    sum
+}
