@@ -96,7 +96,7 @@ one to click on objects and bounce a ball off them.
 
 These also work with shapes, maps and meshes in Blood:
 
-- [bleeding-earcut](https://lassenordahl.github.io/bleeding-earcut/) cuts polygons into triangles, flat
+- [blood-earcut](https://lassenordahl.github.io/blood-earcut/) cuts polygons into triangles, flat
   or in 3D, and pulls them up into solids. `Bvh.build` takes the mesh that `extrude` returns as it is.
 - [geo](https://github.com/adonm/blood-geo) reads GeoJSON, WKT and WKB, clips and joins polygons, and
   converts between map projections.
