@@ -1,12 +1,17 @@
 # bloodvh
 
-A mesh BVH library written in [Blood](https://blood-lang.org), with fast raycasts, closest points
-and collision tests.
-Use it for mouse picking, collision, line of sight and measuring distances. It's a bounding
-volume hierarchy (BVH): a tree of boxes that lets a query skip almost every triangle.
+[![A red artery that splits, with blood cells around it. A ray hits it, and thin boxes show the tree.](site/preview/card.png)](https://lassenordahl.github.io/bloodvh/)
 
-[Try it in the browser](https://lassenordahl.github.io/bloodvh/) ·
-[API reference](https://lassenordahl.github.io/bloodvh/docs/)
+Fast raycasts, closest points and collision tests for triangle meshes, written in
+[Blood](https://blood-lang.org).
+
+Use it for mouse picking, collision, line of sight and measuring distances. It sorts your mesh into
+a tree of boxes, so a query can skip almost every triangle. That's a bounding volume hierarchy, or
+BVH.
+
+The scene above is drawn by casting rays through bloodvh.
+**[Play with it in your browser](https://lassenordahl.github.io/bloodvh/)**, or read the
+[API reference](https://lassenordahl.github.io/bloodvh/docs/).
 
 ## Install
 

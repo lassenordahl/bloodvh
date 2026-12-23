@@ -8,6 +8,7 @@ blood build viewer.start --emit cdylib --target wasm32-unknown-unknown --release
 cp -R site/ld.css site/site.css site/*.js site/fonts site/dist/assets/
 # These keep their names, because messages and bookmarks hold on to them.
 cp site/preview/*.png site/preview/preview.mp4 site/dist/
+rm site/dist/words.png
 blood run site.main
 # Name the folder after what's in it, so that browsers never mix files from two versions.
 version=$(cat site/dist/assets/*.* | cksum | cut -d' ' -f1)
