@@ -12,7 +12,10 @@ priv const DITHER: [u8; 64] = [
 ]
 
 // What a cell can be, from dark to bright. The pattern above mixes each with the next.
-priv const REDS: [[u8; 3]; 6] = [[0u8, 0, 0], [56, 6, 18], [119, 18, 36], [193, 41, 63], [255, 83, 102], [255, 150, 156]]
+priv const REDS: [[u8; 3]; 11] = [
+    [0u8, 0, 0], [28, 3, 9], [56, 6, 18], [86, 11, 27], [119, 18, 36], [152, 24, 46]
+    [193, 41, 63], [234, 58, 80], [255, 83, 102], [255, 116, 129], [255, 150, 156]
+]
 
 /// Casts the rays, then fills `out` with RGBA.
 pub fn Scene.paint(mut s: Scene, mut out: [u8]) {
@@ -21,7 +24,7 @@ pub fn Scene.paint(mut s: Scene, mut out: [u8]) {
         for x in 0..columns(s) {
             let pattern = (DITHER[y % 8 * 8 + x % 8].to_f32() + 0.5) / 64.0
             let light = soft_light(s, x, y)
-            let red = if light > 0.0 { REDS[((light + 0.05) * 5.0 + pattern).min(5.0).to_u64()] } else { REDS[0] }
+            let red = if light > 0.0 { REDS[((light + 0.05) * 10.0 + pattern).min(10.0).to_u64()] } else { REDS[0] }
             let white = std.f32.floor(s.rim[y * columns(s) + x] * 5.0 + pattern) / 5.0
             fill(s, mut out, x, y, whiter(red[0], white), whiter(red[1], white), whiter(red[2], white))
         }
