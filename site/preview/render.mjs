@@ -1,0 +1,125 @@
+// Draws preview.mp4, its first frame as preview.png, and the icons. render.sh runs this.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFileSync, writeFileSync } from "node:fs";
+import { crc32, deflateSync } from "node:zlib";
+
+process.chdir(import.meta.dirname);
+
+// The scene from above, with the ray sweeping around it once.
+const SECONDS = (2 * Math.PI) / 0.7;
+const FRAMES = 270;
+const START = 2;
+const [WIDTH, HEIGHT] = [1200, 1000];
+// Just outside the room. Everything is a multiple of a dot, so that video compression, which halves
+// the colors' resolution, never splits one.
+const DOT = 4;
+const CROP = { x: 60, y: 44, width: 1080, height: 912 };
+
+const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2]), {});
+const blood = instance.exports;
+blood.__wasm_call_ctors?.();
+const view = blood.view_new(2, 7);
+blood.view_resize(view, WIDTH, HEIGHT, DOT);
+blood.view_show(view, 1);
+blood.view_boxes(view, 4);
+blood.view_from(view, 1, 1);
+const size = WIDTH * HEIGHT * 4;
+const pixels = blood.blood_alloc(size, 16) >>> 0;
+
+function frame(i) {
+  blood.view_move(view, START + (i / FRAMES) * SECONDS);
+  blood.view_paint(view, pixels, size);
+  const all = Buffer.from(blood.memory.buffer, pixels, size);
+  const out = Buffer.alloc(CROP.width * CROP.height * 4);
+  for (let y = 0; y < CROP.height; y++) {
+    const from = ((y + CROP.y) * WIDTH + CROP.x) * 4;
+    all.copy(out, y * CROP.width * 4, from, from + CROP.width * 4);
+  }
+  return out;
+}
+
+function changed(a, b) {
+  let count = 0;
+  for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i]) count++;
+  return count;
+}
+
+const first = frame(0);
+const step = changed(first, frame(1));
+const seam = changed(frame(FRAMES - 1), first);
+if (seam > step * 1.15) throw new Error(`the loop jumps: ${seam} pixels change at its end, and ${step} in a normal frame`);
+
+const film = spawn(process.env.FFMPEG ?? "ffmpeg", [
+  ..."-v error -y -f rawvideo -pix_fmt rgba -r 30".split(" "), "-s", `${CROP.width}x${CROP.height}`, "-i", "-",
+  ..."-vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709".split(" "),
+  ..."-c:v libx264 -preset veryslow -crf 20 -profile:v high -movflags +faststart -an preview.mp4".split(" "),
+], { stdio: ["pipe", "inherit", "inherit"] });
+for (let i = 0; i < FRAMES; i++) if (!film.stdin.write(frame(i))) await once(film.stdin, "drain");
+film.stdin.end();
+const [code] = await once(film, "close");
+if (code) throw new Error(`ffmpeg failed: ${code}`);
+writeFileSync("preview.png", png(CROP.width, CROP.height, first));
+
+// Icons: one red blood cell, on a grid of `dots` that are each `wide` pixels.
+writeFileSync("icon-16.png", icon(16, 1));
+writeFileSync("icon-32.png", icon(32, 1));
+// Phones round this one's corners and don't like it see-through.
+writeFileSync("apple-touch-icon.png", icon(36, 5, 0.8, [0, 0, 0, 255]));
+
+function icon(dots, wide, fill = 0.96, behind = [0, 0, 0, 0]) {
+  const REDS = [[86, 11, 27], [193, 41, 63], [255, 66, 88], [255, 116, 129]];
+  const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  const LIGHT = [-0.48, 0.38, 0.79];
+  // The same shape as in site/viewer/cell.blood, seen from above.
+  const height = (x, y) => {
+    const square = x * x + y * y;
+    return Math.sqrt(1 - square) * (0.207 + 2.003 * square - 1.123 * square * square) * 0.5;
+  };
+  const SAMPLES = 4;
+  const STEP = 0.01;
+  const across = dots * wide;
+  const out = Buffer.alloc(across * across * 4);
+  for (let row = 0; row < dots; row++) {
+    for (let column = 0; column < dots; column++) {
+      let light = 0;
+      let hits = 0;
+      for (let i = 0; i < SAMPLES * SAMPLES; i++) {
+        const x = (((column + ((i % SAMPLES) + 0.5) / SAMPLES) / dots) * 2 - 1) / fill;
+        const y = (1 - ((row + (Math.floor(i / SAMPLES) + 0.5) / SAMPLES) / dots) * 2) / fill;
+        if (x * x + y * y >= 1) continue;
+        hits++;
+        const slope = [(height(x + STEP, y) - height(x - STEP, y)) / (2 * STEP), (height(x, y + STEP) - height(x, y - STEP)) / (2 * STEP)];
+        // Right at the edge there's nothing to measure on one side.
+        if (Number.isNaN(slope[0] + slope[1])) light += 0.25;
+        else light += Math.max(0, LIGHT[2] - slope[0] * LIGHT[0] - slope[1] * LIGHT[1]) / Math.hypot(slope[0], slope[1], 1);
+      }
+      let color = behind;
+      if (hits >= (SAMPLES * SAMPLES) / 2) {
+        const bright = Math.min(1, Math.max(0, (light / hits - 0.45) / 0.55));
+        const pattern = (DITHER[(row % 4) * 4 + (column % 4)] + 0.5) / 16;
+        color = [...REDS[Math.min(REDS.length - 1, Math.floor(bright * (REDS.length - 1) + pattern))], 255];
+      }
+      for (let y = 0; y < wide; y++) for (let x = 0; x < wide; x++) out.set(color, ((row * wide + y) * across + column * wide + x) * 4);
+    }
+  }
+  return png(across, across, out);
+}
+
+function png(width, height, rgba) {
+  const rows = Buffer.alloc((width * 4 + 1) * height);
+  for (let y = 0; y < height; y++) rgba.copy(rows, y * (width * 4 + 1) + 1, y * width * 4, (y + 1) * width * 4);
+  const chunk = (name, data) => {
+    const out = Buffer.alloc(data.length + 12);
+    out.writeUInt32BE(data.length);
+    out.write(name, 4);
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, data.length + 8)), data.length + 8);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 6], 8);
+  return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), chunk("IDAT", deflateSync(rows, { level: 9 })), chunk("IEND", Buffer.alloc(0))]);
+}
