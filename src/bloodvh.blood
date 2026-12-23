@@ -100,7 +100,10 @@ pub struct Closest {
 /// ```
 pub fn Bvh.build(positions: [math.Vec3], indices: [u32]) -> Bvh fails { Error } {
     let count = inspect(positions, indices)?
-    Bvh.build_with(count) { triangle => corners(positions, indices, triangle) }
+    let (boxes, ids) = collect_boxes(count) { triangle => corners(positions, indices, triangle) }
+    let nodes = plan_boxes(mut boxes, mut ids)
+    let tris = gather_tris(ids.view_of()) { triangle => corners(positions, indices, triangle) }
+    Bvh { nodes, tris, ids }
 }
 
 /// Builds a tree from triangles in any layout: `triangle_at` is called with each number below
@@ -118,9 +121,43 @@ pub fn Bvh.build(positions: [math.Vec3], indices: [u32]) -> Bvh fails { Error } 
 /// }
 /// ```
 pub fn Bvh.build_with(count: u32, triangle_at: u32 -> Triangle) -> Bvh {
-    let boxes = [hull(usable(triangle_at(i.to_u32()))) for i in 0..count.to_u64()]
-    let (nodes, ids) = plan(boxes)
-    Bvh { nodes, tris: [usable(triangle_at(id)) for id in ids], ids }
+    let (boxes, ids) = collect_boxes(count, triangle_at)
+    let nodes = plan_boxes(mut boxes, mut ids)
+    let tris = gather_tris(ids.view_of(), triangle_at)
+    Bvh { nodes, tris, ids }
+}
+
+@inline(always)
+priv fn collect_boxes(count: u32, triangle_at: u32 -> Triangle) -> (Vec<Box4>, Vec<u32>) {
+    let n = count.to_u64()
+    let boxes: Vec<Box4> = Vec.with_capacity(n)
+    let ids: Vec<u32> = Vec.with_capacity(n)
+    let inf = std.simd.f32x4.splat(std.f32.INFINITY)
+    let neg_inf = std.simd.f32x4.splat(std.f32.NEG_INFINITY)
+    for i in 0..n {
+        let id = i.to_u32()
+        let t = triangle_at(id)
+        if tri_finite(t) {
+            let a = v4(t.a)
+            let b = v4(t.b)
+            let c = v4(t.c)
+            boxes.push(Box4 {
+                lo: std.simd.f32x4.min(std.simd.f32x4.min(a, b), c)
+                hi: std.simd.f32x4.max(std.simd.f32x4.max(a, b), c)
+            })
+        } else {
+            boxes.push(Box4 { lo: inf, hi: neg_inf })
+        }
+        ids.push(id)
+    }
+    (boxes, ids)
+}
+
+@inline(always)
+priv fn gather_tris(ids: [u32], triangle_at: u32 -> Triangle) -> Vec<Triangle> {
+    let tris: Vec<Triangle> = Vec.with_capacity(ids.len())
+    for id in ids { tris.push(usable(triangle_at(id))) }
+    tris
 }
 
 /// Updates the tree after vertices move. Much cheaper than building it again, and never
@@ -144,8 +181,35 @@ pub fn Bvh.refit(mut bvh: Bvh, positions: [math.Vec3], indices: [u32]) fails { E
 
 /// `refit` for a tree made by `build_with`, or for any other layout.
 pub fn Bvh.refit_with(mut bvh: Bvh, triangle_at: u32 -> Triangle) {
-    for slot in 0..bvh.ids.len() { bvh.tris[slot] = usable(triangle_at(bvh.ids[slot])) }
-    refit_nodes(mut bvh.nodes) { slot => hull(bvh.tris[slot]) }
+    let nodes = bvh.nodes.view_of_mut()
+    let tris = bvh.tris.view_of_mut()
+    refit_mesh(mut nodes, mut tris, bvh.ids, triangle_at)
+}
+
+@inline(always)
+priv fn refit_mesh(mut nodes: [Node], mut tris: [Triangle], ids: [u32], triangle_at: u32 -> Triangle) {
+    let none = math.Vec3.splat(std.f32.NAN)
+    for back in 1..=nodes.len() {
+        let at = nodes.len() - back
+        let node = nodes[at]
+        let box = math.Aabb.EMPTY
+        if node.count > 0 {
+            for slot in first_of(node)..end_of(node) {
+                let t = triangle_at(ids[slot])
+                if tri_finite(t) {
+                    tris[slot] = t
+                    box = join(box, math.Aabb.new(lesser(lesser(t.a, t.b), t.c), greater(greater(t.a, t.b), t.c)))
+                } else {
+                    tris[slot] = Triangle { a: none, b: none, c: none }
+                }
+            }
+        } else {
+            let left = node.first.to_u64()
+            box = join(box_of(nodes[left]), box_of(nodes[left + 1]))
+        }
+        nodes[at].lo = box.min
+        nodes[at].hi = box.max
+    }
 }
 
 /// The nearest thing a ray hits, or `.None`.

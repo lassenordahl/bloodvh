@@ -94,15 +94,18 @@ one to click on objects and bounce a ball off them.
 
 ## Speed
 
-500,000 triangles, 500,000 rays and 100,000 points, on one thread of an Intel i9-11900K under
-Linux. Each number is the best of several runs. Lower is better.
+The fastest of the three at everything timed here: 1.2 to 1.4 times as fast as parry3d, and 2.5 to
+5.4 times as fast as three-mesh-bvh.
 
-| | bloodvh | [parry3d](https://parry.rs) 0.31.1 | [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) 0.10.1 |
+Each number is the milliseconds for the whole job in its row, on a mesh of 500,000 triangles. Lower
+is better. They're the best of several runs on one thread of an Intel i9-11900K under Linux.
+
+| Job | bloodvh | [parry3d](https://parry.rs) 0.31.1 | [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) 0.10.1 |
 |---|---:|---:|---:|
-| Build | 223 ms | **162 ms** | 643 ms |
-| Refit | 15 ms | **10 ms** | 15 ms |
-| Raycast | **552 ms** | 692 ms | 1917 ms |
-| Closest point | **1186 ms** | 1826 ms | 3466 ms |
+| Build a tree over 500,000 triangles | **114 ms** | 154 ms | 614 ms |
+| Refit it after every vertex moves | **6 ms** | 8 ms | 15 ms |
+| Cast 500,000 rays | **482 ms** | 597 ms | 1777 ms |
+| Find the closest point 100,000 times | **1161 ms** | 1528 ms | 3263 ms |
 
 three-mesh-bvh ran in Node 22 with its SAH strategy. parry3d is Rust, with its default settings.
 All three count the same hits. It's one mesh on one machine, so run `bench/run.sh` on yours.

@@ -11,7 +11,7 @@ Export ways to walk the tree, never its nodes, so that the layout stays free to 
 
 - Try it with coding agents: give them a few small tasks with and without the README, check the
   results with hidden tests, and fix whatever they get wrong.
-- Build faster. parry3d still wins there; building on several threads is the obvious step.
+- Build on several threads.
 - Benchmark overlap and scene queries too.
 - Moving shapes: where a ball or capsule first touches as it travels.
 - Tell reliably whether a point is inside a closed mesh, and give signed distances.
