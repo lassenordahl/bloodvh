@@ -1,0 +1,186 @@
+/// Turns rays into grey.
+namespace viewer
+
+priv const LIGHT: math.Vec3 = math.Vec3 { x: 0.48, y: 0.8, z: 0.36 }
+
+pub fn Scene.draft(mut s: Scene, block: u64) {
+    for at in 0..squares(s, block) { draw_square(mut s, block, at) }
+    s.restart()
+}
+
+pub fn Scene.refine(mut s: Scene, pixels: u64) -> u32 {
+    for _ in 0..pixels {
+        if s.sample == SAMPLES { return 0 }
+        let at = s.next
+        s.next += 1
+        if s.block > 1 {
+            draw_square(mut s, s.block, at)
+            if s.next == squares(s, s.block) {
+                s.next = 0
+                s.block /= 2
+            }
+            continue
+        }
+        let x = (at % s.width).to_f32() + random(mut s)
+        let y = (at / s.width).to_f32() + random(mut s)
+        let light = shade(mut s, x, y, true)
+        s.light[at] = if s.sample == 0 { light } else { s.light[at] + light }
+        s.grey[at] = to_grey(s.light[at] / (s.sample + 1).to_f32())
+        if s.next == s.grey.len() {
+            s.next = 0
+            s.sample += 1
+        }
+    }
+    1
+}
+
+priv fn columns(s: Scene, block: u64) -> u64 { (s.width + block - 1) / block }
+
+priv fn squares(s: Scene, block: u64) -> u64 { columns(s, block) * ((s.height + block - 1) / block) }
+
+priv fn draw_square(mut s: Scene, block: u64, at: u64) {
+    let left = at % columns(s, block) * block
+    let top = at / columns(s, block) * block
+    let half = block.to_f32() * 0.5
+    let grey = to_grey(shade(mut s, left.to_f32() + half, top.to_f32() + half, false))
+    for y in top..std.num.min(top + block, s.height) {
+        for x in left..std.num.min(left + block, s.width) { s.grey[y * s.width + x] = grey }
+    }
+}
+
+// One ray to the mesh, one from there to the light, and one more to see how open the spot is.
+priv fn shade(mut s: Scene, x: f32, y: f32, soft: bool) -> f32 {
+    let ray = bloodvh.screen_ray(s.inverse, x / s.width.to_f32() * 2.0 - 1.0, 1.0 - y / s.height.to_f32() * 2.0)
+    let .Some(hit) = nearest(mut s, ray) else { return 0.0 }
+    let n = if hit.side == bloodvh.Side.Front { hit.normal } else { hit.normal.neg() }
+    let start = ray.at(hit.t).add(n.scale(0.001))
+    let facing = n.dot(LIGHT)
+    let sun = if facing > 0.0 && !blocked(mut s, math.Ray.new(start, LIGHT)) { facing } else { 0.0 }
+    let open = if !soft { 0.6f32 } else if blocked(mut s, math.Ray.new(start, scatter(mut s, n))) { 0.0 } else { 1.0 }
+    0.5 * sun + 0.14 * open
+}
+
+priv fn nearest(mut s: Scene, ray: math.Ray) -> Option<bloodvh.Hit> {
+    s.rays += 1
+    if s.every { nearest_of_every(s.positions, s.indices, ray) } else { s.bvh.raycast(ray) }
+}
+
+priv fn blocked(mut s: Scene, ray: math.Ray) -> bool {
+    s.rays += 1
+    if s.every { nearest_of_every(s.positions, s.indices, ray).is_some() } else { s.bvh.occluded(ray) }
+}
+
+// What you'd write without a tree.
+priv fn nearest_of_every(positions: [f32], indices: [u32], ray: math.Ray) -> Option<bloodvh.Hit> {
+    let best: Option<bloodvh.Hit> = .None
+    let limit = std.f32.INFINITY
+    for triangle in 0..indices.len() / 3 {
+        let a = corner(positions, indices[triangle * 3])
+        let ab = corner(positions, indices[triangle * 3 + 1]).sub(a)
+        let ac = corner(positions, indices[triangle * 3 + 2]).sub(a)
+        let p = ray.dir.cross(ac)
+        let det = ab.dot(p)
+        let from = ray.origin.sub(a)
+        let u = from.dot(p) / det
+        if !(u >= 0.0 && u <= 1.0) { continue }
+        let q = from.cross(ab)
+        let v = ray.dir.dot(q) / det
+        if !(v >= 0.0 && u + v <= 1.0) { continue }
+        let t = ac.dot(q) / det
+        if !(t >= 0.0 && t < limit) { continue }
+        limit = t
+        best = .Some(bloodvh.Hit {
+            triangle: triangle.to_u32(), t, u, v
+            normal: ab.cross(ac).normalize_or_zero()
+            side: if det > 0.0 { .Front } else { .Back }
+        })
+    }
+    best
+}
+
+@inline(always)
+priv fn corner(positions: [f32], index: u32) -> math.Vec3 {
+    let at = index.to_u64() * 3
+    math.Vec3.new(positions[at], positions[at + 1], positions[at + 2])
+}
+
+// A random direction away from the surface, mostly along its normal.
+priv fn scatter(mut s: Scene, n: math.Vec3) -> math.Vec3 {
+    let up = random(mut s) * 2.0 - 1.0
+    let (sin, cos) = std.f32.sin_cos(random(mut s) * std.f32.TAU)
+    let flat = (1.0 - up * up).max(0.0).sqrt()
+    n.scale(1.001).add(math.Vec3.new(flat * cos, up, flat * sin))
+}
+
+// Xorshift, from 0 up to 1.
+@overflow(wrap)
+priv fn random(mut s: Scene) -> f32 {
+    s.noise = s.noise ^ (s.noise << 13)
+    s.noise = s.noise ^ (s.noise >> 17)
+    s.noise = s.noise ^ (s.noise << 5)
+    (s.noise >> 8).to_f32() / 16777216.0
+}
+
+priv fn to_grey(light: f32) -> u8 { (light.max(0.0).min(1.0).sqrt() * 255.0).to_u8() }
+
+pub fn Scene.paint(s: Scene, mut out: [u8]) {
+    for at in 0..s.grey.len() {
+        let grey = s.grey[at]
+        out[at * 4] = grey
+        out[at * 4 + 1] = grey
+        out[at * 4 + 2] = grey
+        out[at * 4 + 3] = 255
+    }
+    if s.level > 0 {
+        s.bvh.for_each_box(s.level) { box => draw_box(s, mut out, box) }
+    }
+    if s.pointed is .Some(hit) {
+        let first = hit.triangle.to_u64() * 3
+        let a = corner(s.positions, s.indices[first])
+        let b = corner(s.positions, s.indices[first + 1])
+        let c = corner(s.positions, s.indices[first + 2])
+        let middle = a.scale(1.0 - hit.u - hit.v).add(b.scale(hit.u)).add(c.scale(hit.v))
+        line(s, mut out, a, b, 1.0)
+        line(s, mut out, b, c, 1.0)
+        line(s, mut out, c, a, 1.0)
+        line(s, mut out, middle, middle.add(hit.normal.scale(0.7)), 1.0)
+    }
+}
+
+priv fn draw_box(s: Scene, mut out: [u8], box: math.Aabb) {
+    // Corners are numbered by which of x, y and z are at their far end.
+    for from in 0..8 {
+        for axis in [1u64, 2, 4] {
+            if from & axis == 0 { line(s, mut out, box_corner(box, from), box_corner(box, from | axis), 0.3) }
+        }
+    }
+}
+
+priv fn box_corner(box: math.Aabb, which: u64) -> math.Vec3 {
+    math.Vec3.new(
+        if which & 1 == 0 { box.min.x } else { box.max.x },
+        if which & 2 == 0 { box.min.y } else { box.max.y },
+        if which & 4 == 0 { box.min.z } else { box.max.z },
+    )
+}
+
+// The camera never gets close enough for a line to pass behind it.
+priv fn line(s: Scene, mut out: [u8], from: math.Vec3, to: math.Vec3, strength: f32) {
+    let a = on_screen(s, from)
+    let b = on_screen(s, to)
+    let steps = (b.x - a.x).abs().max((b.y - a.y).abs()).max(1.0).min(4000.0)
+    for i in 0..=steps.to_u64() {
+        let p = a.lerp(b, i.to_f32() / steps)
+        if p.x < 0.0 || p.y < 0.0 || p.x >= s.width.to_f32() || p.y >= s.height.to_f32() { continue }
+        let at = (p.y.to_u64() * s.width + p.x.to_u64()) * 4
+        for channel in 0..3 {
+            let under = out[at + channel].to_f32()
+            out[at + channel] = (under + (255.0 - under) * strength).to_u8()
+        }
+    }
+}
+
+priv fn on_screen(s: Scene, p: math.Vec3) -> math.Vec3 {
+    let q = s.view.mul_vec4(p.extend(1.0))
+    math.Vec3.new((q.x / q.w + 1.0) * 0.5 * s.width.to_f32(), (1.0 - q.y / q.w) * 0.5 * s.height.to_f32(), 0.0)
+}

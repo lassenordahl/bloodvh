@@ -1,3 +1,24 @@
-This is a Blood package (`package.blood` + `.blood` files).
-Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `blood check` and `blood test` after edits (both auto-sync disk).
+# Working on bloodvh
+
+The name is always lowercase: bloodvh. The type is `Bvh`.
+
+| Where | What |
+|---|---|
+| `src/bloodvh.blood` | The public API and its docs |
+| `src/tree.blood` | Building, refitting and the node layout |
+| `src/geometry.blood` | One ray or point against one box or triangle |
+| `src/*_tests.blood` | Hand-worked answers, tree rules, and random meshes against plain triangle math |
+| `examples/pick` | The program in the README, which must match it exactly |
+| `bench/` | bloodvh against three-mesh-bvh and parry3d: `bench/run.sh` |
+| `site/` | The website: `site/build.sh` writes `site/dist` |
+
+- Run `blood test` as you go, then `blood check && blood lint` once at the end.
+- After changing `tree.blood` or `geometry.blood`, also run
+  `blood test src/random_tests.blood --seeds 400`.
+- Every public item has a `///` comment with its units, its edge cases and a short example. The
+  website's API page is made from them.
+- A test has to be able to catch a real bug: break the code on purpose and watch it fail.
+- Queries must not allocate, and must not be able to fail.
+- 0.1.x only adds and fixes. A breaking change means 0.2.0.
+- To release: update `version` in `package.blood`, `CHANGELOG.md` and the README's install line,
+  then push a tag such as `v0.1.1`.

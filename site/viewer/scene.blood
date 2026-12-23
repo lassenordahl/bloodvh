@@ -1,0 +1,126 @@
+/// The mesh, the camera and the picture so far.
+namespace viewer
+
+// Every picture is finished after this many samples per pixel.
+priv const SAMPLES: u32 = 12
+priv const DISTANCE: f32 = 13.0
+priv const FIELD_OF_VIEW: f32 = 0.6
+
+pub struct Scene {
+    priv segments: u64
+    priv sides: u64
+    priv positions: Vec<f32>
+    priv indices: Vec<u32>
+    priv bvh: bloodvh.Bvh
+    pub every: bool = false
+    pub level: u64 = 0
+
+    priv turn: f32 = 0.5
+    priv tilt: f32 = 0.35
+    priv eye: math.Vec3 = math.Vec3.ZERO
+    priv view: math.Mat4 = math.Mat4.IDENTITY
+    priv inverse: math.Mat4 = math.Mat4.IDENTITY
+
+    priv width: u64 = 0
+    priv height: u64 = 0
+    // Light added up per pixel, and the grey to show for it.
+    priv light: Vec<f32> = []
+    priv grey: Vec<u8> = []
+    // Squares of this many pixels are being drawn, and this one is next.
+    priv block: u64 = 1
+    priv next: u64 = 0
+    priv sample: u32 = 0
+    priv noise: u32 = 1
+    pub rays: u64 = 0
+
+    priv pointed: Option<bloodvh.Hit> = .None
+    pub distance: f32 = 0.0
+}
+
+pub fn Scene.new(segments: u64, sides: u64) -> Scene fails { bloodvh.Error } {
+    let positions = knot(segments, sides, 0.0, 0.0)
+    let indices: Vec<u32> = []
+    for s in 0..segments {
+        for t in 0..sides {
+            let a = (s * sides + t).to_u32()
+            let b = (s * sides + (t + 1) % sides).to_u32()
+            let c = ((s + 1) % segments * sides + t).to_u32()
+            let d = ((s + 1) % segments * sides + (t + 1) % sides).to_u32()
+            for i in [a, b, c, b, d, c] { indices.push(i) }
+        }
+    }
+    let bvh = bloodvh.Bvh.build(positions, indices)?
+    Scene { segments, sides, positions, indices, bvh }
+}
+
+// A (2, 3) torus knot, as rings of points around a tube. `swell` makes bulges run along it.
+priv fn knot(segments: u64, sides: u64, swell: f32, time: f32) -> Vec<f32> {
+    let positions: Vec<f32> = Vec.with_capacity(segments * sides * 3)
+    for s in 0..segments {
+        let along = std.f32.TAU * s.to_f32() / segments.to_f32()
+        let here = spine(along)
+        let ahead = spine(along + 0.001).sub(here).normalize_or_zero()
+        let side = ahead.cross(here).normalize_or_zero()
+        let up = side.cross(ahead)
+        let radius = 0.42 * (1.0 + swell * std.f32.sin(along * 12.0 - time))
+        for t in 0..sides {
+            let (sin, cos) = std.f32.sin_cos(std.f32.TAU * t.to_f32() / sides.to_f32())
+            let p = here.add(side.scale(cos * radius)).add(up.scale(sin * radius))
+            positions.push(p.x)
+            positions.push(p.y)
+            positions.push(p.z)
+        }
+    }
+    positions
+}
+
+priv fn spine(along: f32) -> math.Vec3 {
+    let out = 2.0 + std.f32.cos(3.0 * along)
+    math.Vec3.new(out * std.f32.cos(2.0 * along), out * std.f32.sin(2.0 * along), std.f32.sin(3.0 * along) * 1.1)
+}
+
+pub fn Scene.resize(mut s: Scene, width: u64, height: u64) {
+    s.width = width
+    s.height = height
+    s.light = [0.0f32 for _ in 0..width * height]
+    s.grey = [0u8 for _ in 0..width * height]
+    s.orbit(0.0, 0.0)
+}
+
+pub fn Scene.orbit(mut s: Scene, turn: f32, tilt: f32) {
+    s.turn += turn
+    s.tilt = (s.tilt + tilt).max(-1.5).min(1.5)
+    let (up, flat) = std.f32.sin_cos(s.tilt)
+    let (sin, cos) = std.f32.sin_cos(s.turn)
+    s.eye = math.Vec3.new(sin * flat, up, cos * flat).scale(DISTANCE)
+    let camera = math.Mat4.look_at_rh(s.eye, math.Vec3.ZERO, math.Vec3.Y)
+    let lens = math.Mat4.perspective_rh_zo(FIELD_OF_VIEW, s.width.to_f32() / s.height.to_f32(), 1.0, 40.0)
+    s.view = lens.mul(camera)
+    s.inverse = s.view.try_inverse() ?? math.Mat4.IDENTITY
+    s.restart()
+}
+
+pub fn Scene.move_to(mut s: Scene, time: f32) fails { bloodvh.Error } {
+    s.positions = knot(s.segments, s.sides, 0.35, time)
+    s.bvh.refit(s.positions, s.indices)?
+    s.restart()
+}
+
+// Without the tree a picture takes minutes, so start with big squares and sharpen them. With it,
+// `draft` has just drawn one.
+pub fn Scene.restart(mut s: Scene) {
+    s.next = 0
+    s.sample = 0
+    s.block = if s.every { 16 } else { 1 }
+    if s.every { for grey in mut s.grey { grey = 0 } }
+}
+
+pub fn Scene.point_at(mut s: Scene, x: f32, y: f32) -> i32 {
+    s.pointed = .None
+    if x.abs() > 1.0 || y.abs() > 1.0 { return -1 }
+    let ray = bloodvh.screen_ray(s.inverse, x, y)
+    s.pointed = s.bvh.raycast(ray)
+    let .Some(hit) = s.pointed else { return -1 }
+    s.distance = ray.at(hit.t).distance(s.eye)
+    hit.triangle.to_i32()
+}

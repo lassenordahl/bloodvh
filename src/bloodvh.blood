@@ -114,9 +114,9 @@ pub fn Bvh.raycast(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {})
 /// Whether a ray hits anything. Quicker than `raycast`: it stops at the first hit it finds.
 ///
 /// ```blood
-/// // Can `eye` see `target`? With this direction, `t` is 1 at the target.
+/// // Can `eye` see `target`? `t` is 1 at the target, so stop just short: it may be on the mesh.
 /// let ray = math.Ray.new(eye, target.sub(eye))
-/// let visible = !bvh.occluded(ray, bloodvh.RayOptions { max_t: 1.0 })
+/// let visible = !bvh.occluded(ray, bloodvh.RayOptions { max_t: 0.999 })
 /// ```
 pub fn Bvh.occluded(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}) -> bool {
     let found = false

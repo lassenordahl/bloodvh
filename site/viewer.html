@@ -1,0 +1,15 @@
+<div class="ld-canvas"><canvas tabindex="0" role="img" aria-label="A knotted tube, drawn by casting rays through bloodvh. Drag or use the arrow keys to turn it."></canvas></div>
+<p class="ld-caption">Blood draws every pixel by casting rays at 24,000 triangles. Drag to turn it.</p>
+<div class="ld-chips">
+<button class="ld-chip is-on" data-do="tree" aria-pressed="true">bloodvh</button>
+<button class="ld-chip" data-do="every" aria-pressed="false">test every triangle</button>
+<button class="ld-chip" data-do="wobble" aria-pressed="false">move the mesh</button>
+</div>
+<div class="ld-panel">
+<label class="ld-label" for="boxes">Tree level</label><input id="boxes" type="range" min="0" max="14" value="0"><span class="ld-val" data-val="boxes">0</span>
+<span class="ld-label">Rays per second</span><span></span><span class="ld-val" data-val="rays">–</span>
+<span class="ld-label">Pointing at</span><span></span><span class="ld-val" data-val="hit">none</span>
+<span class="ld-label">Build</span><span></span><span class="ld-val" data-val="build">–</span>
+<span class="ld-label">Refit</span><span></span><span class="ld-val" data-val="refit">–</span>
+</div>
+<script type="module" src="./viewer.js"></script>

@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-parry3d = "*"
+parry3d = "=0.31.1"
 
 [profile.release]
 lto = "fat"
