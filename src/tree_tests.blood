@@ -99,3 +99,44 @@ test "a saved tree comes back the same, and a damaged one is refused or still ri
         if (try Bvh.from_bytes(broken, positions, indices)) is .Ok(b) { check_tree(b) }
     }
 }
+
+// The builder gets each box from its bins, and `refit` measures it again from the triangles. A
+// box that's too big would only make queries slower, so no other test would notice.
+priv fn check_boxes(bvh: Bvh, positions: [math.Vec3], indices: [u32]) needs { std.test.Asserts } fails { Error } {
+    let measured = bvh.clone()
+    measured.refit(positions, indices)?
+    for at in 0..bvh.nodes.len() {
+        assert bvh.nodes[at].lo == measured.nodes[at].lo && bvh.nodes[at].hi == measured.nodes[at].hi
+    }
+}
+
+test "a new tree's boxes fit as tightly as refitted ones" {
+    for wave in [0.0f32, 1.5] {
+        let (positions, indices) = grid(24, wave)
+        check_boxes(Bvh.build(positions, indices)?, positions, indices)?
+    }
+}
+
+test "broken triangles don't upset the tree around them" {
+    let (positions, indices) = grid(12, 1.5)
+    positions[20].x = std.f32.NAN
+    positions[70].y = std.f32.INFINITY
+    positions[110].z = std.f32.NEG_INFINITY
+    let bvh = Bvh.build(positions, indices)?
+    check_tree(bvh)
+    check_boxes(bvh, positions, indices)?
+    assert bvh.bounds().is_finite()
+
+    let (whole, _) = grid(12, 1.5)
+    bvh.refit(whole, indices)?
+    check_tree(bvh)
+    bvh.refit(positions, indices)?
+    check_tree(bvh)
+    assert bvh.bounds().is_finite()
+
+    // Nothing but broken ones.
+    let none = [math.Vec3.splat(std.f32.NAN) for _ in 0..positions.len()]
+    let empty = Bvh.build(none, indices)?
+    check_tree(empty)
+    assert empty.closest_point(math.Vec3.ZERO).is_none()
+}

@@ -129,12 +129,36 @@ priv fn box_parts(axis: Vec3d, size: Vec3d, a: Vec3d, b: Vec3d, c: Vec3d) -> boo
     p.max(q).max(r) < low || p.min(q).min(r) > high
 }
 
-priv fn hull(t: Triangle) -> math.Aabb { math.Aabb.EMPTY.expand(t.a).expand(t.b).expand(t.c) }
+// Sets bit 31 iff an f32 lane has exponent 0xff (Inf or NaN); 0x7f80_0000 + 0x0080_0000 = 0x8000_0000 never wraps u32.
+@inline(always)
+priv fn u4_nonfin(a: f32, b: f32, c: f32, d: f32) -> simd<u32, 4> {
+    let v = std.simd.u32x4.from_array([a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()])
+    (v & std.simd.u32x4.splat(0x7f80_0000u32)).wrapping_add(std.simd.u32x4.splat(0x0080_0000u32))
+}
+
+@inline(always)
+priv fn tri_finite(t: Triangle) -> bool {
+    let m = u4_nonfin(t.a.x, t.a.y, t.a.z, t.b.x) | u4_nonfin(t.b.y, t.b.z, t.c.x, t.c.y)
+    let r = std.simd.u32x4.to_array(m)
+    let cz = (t.c.z.to_bits() & 0x7f80_0000u32).wrapping_add(0x0080_0000u32)
+    ((r[0] | r[1] | r[2] | r[3] | cz) & 0x8000_0000u32) == 0u32
+}
+
+@inline(always)
+priv fn hull(t: Triangle) -> math.Aabb {
+    if tri_finite(t) {
+        return math.Aabb.new(lesser(lesser(t.a, t.b), t.c), greater(greater(t.a, t.b), t.c))
+    }
+    hull_slow(t)
+}
+
+@cold
+priv fn hull_slow(t: Triangle) -> math.Aabb { math.Aabb.EMPTY.expand(t.a).expand(t.b).expand(t.c) }
 
 // A triangle with a NaN or infinite corner becomes all NaN, which every test misses.
 @inline(always)
 priv fn usable(t: Triangle) -> Triangle {
-    if t.a.is_finite() && t.b.is_finite() && t.c.is_finite() { return t }
+    if tri_finite(t) { return t }
     let none = math.Vec3.splat(std.f32.NAN)
     Triangle { a: none, b: none, c: none }
 }
