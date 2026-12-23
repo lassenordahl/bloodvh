@@ -28,11 +28,11 @@ writeFileSync("preview.png", png(preview.width, preview.height, preview.frame(0)
 const card = scene({ width: 1740, height: 1450, dot: 5, crop: { x: 270, y: 330, width: 1200, height: 630 } });
 writeFileSync("card.png", png(card.width, card.height, card.frame(0)));
 // What a link on X shows: the scene off to the right, and words.png on the left.
-const link = scene({ width: 1080, height: 900, dot: 4, crop: { x: -396, y: 120, width: 1200, height: 630 } });
+const link = scene({ start: 13.97, width: 1080, height: 900, dot: 4, crop: { x: -396, y: 120, width: 1200, height: 630 } });
 await encode("link.png", link, 1, "words.png", ["-pix_fmt", "rgb24", "-update", "1"]);
 if (process.argv[3]) await film(process.argv[3], link, 14, "words.png");
 
-function scene({ width, height, dot, crop = { x: 0, y: 0, width, height } }) {
+function scene({ start = START, width, height, dot, crop = { x: 0, y: 0, width, height } }) {
   const view = blood.view_new(2, 7);
   blood.view_resize(view, width, height, dot);
   blood.view_show(view, 1);
@@ -42,7 +42,7 @@ function scene({ width, height, dot, crop = { x: 0, y: 0, width, height } }) {
   const pixels = blood.blood_alloc(size, 16) >>> 0;
 
   function draw(i) {
-    blood.view_move(view, START + (i / FRAMES) * SECONDS);
+    blood.view_move(view, start + (i / FRAMES) * SECONDS);
     blood.view_paint(view, pixels, size);
     const all = Buffer.from(blood.memory.buffer, pixels, size);
     // Black wherever the crop is bigger than the picture.
