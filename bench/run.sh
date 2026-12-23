@@ -12,6 +12,6 @@ blood build bench.main --release --opt=3 --lto=full -o bench/bin/bloodvh
 (cd bench/rust && cargo build --release --quiet)
 {
   ./bench/bin/bloodvh
-  node bench/three/bench.mjs
   ./bench/rust/target/release/bench
+  node bench/three/bench.mjs
 } | tee bench/results.jsonl | node bench/table.mjs

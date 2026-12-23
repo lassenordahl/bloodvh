@@ -2,11 +2,11 @@
 {"library":"bloodvh","what":"refit","ms":14.77,"check":500000}
 {"library":"bloodvh","what":"raycast","ms":552.29,"check":362299}
 {"library":"bloodvh","what":"closest_point","ms":1186.19,"check":60582.69673048161}
-{"library":"three-mesh-bvh","what":"build","ms":643.21,"check":500000}
-{"library":"three-mesh-bvh","what":"refit","ms":15.47,"check":500000}
-{"library":"three-mesh-bvh","what":"raycast","ms":1917.11,"check":362299}
-{"library":"three-mesh-bvh","what":"closest_point","ms":3465.66,"check":60582.7}
 {"library":"parry3d","what":"build","ms":162.47,"check":500000.0}
 {"library":"parry3d","what":"refit","ms":9.83,"check":500000.0}
 {"library":"parry3d","what":"raycast","ms":691.84,"check":362299.0}
 {"library":"parry3d","what":"closest_point","ms":1825.73,"check":60582.7}
+{"library":"three-mesh-bvh","what":"build","ms":643.21,"check":500000}
+{"library":"three-mesh-bvh","what":"refit","ms":15.47,"check":500000}
+{"library":"three-mesh-bvh","what":"raycast","ms":1917.11,"check":362299}
+{"library":"three-mesh-bvh","what":"closest_point","ms":3465.66,"check":60582.7}

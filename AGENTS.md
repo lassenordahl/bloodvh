@@ -22,8 +22,8 @@ The name is always lowercase: bloodvh. The type is `Bvh`.
 - After changing `tree.blood`, `walk.blood` or `triangle.blood`, also run
   `blood test src/random_tests.blood src/shapes_tests.blood --seeds 400`.
 - Every public item has a `///` comment with its units, its edge cases and a short example. The
-  website's API page is made from them; a new file with public items goes in `sources` in
-  `site/build/main.blood`.
+  website's docs are made from them, with a picture for some functions from
+  `site/build/docs.blood`; a new file with public items goes in `sources` in `site/build/main.blood`.
 - A test has to be able to catch a real bug: break the code on purpose and watch it fail.
 - Don't use `return` inside a closure, and call a callback from one place in an inlined walk.
 - Queries must not allocate, and must not be able to fail.

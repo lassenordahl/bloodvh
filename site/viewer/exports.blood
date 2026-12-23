@@ -21,7 +21,17 @@ pub fn orbit(view: u64, turn: f32, tilt: f32) {
     std.hot.with_box_mut<Scene, ()>(view) { mut s => s.orbit(turn, tilt) }
 }
 
-/// Picks what to show: 0 boxes, 1 a ray, 2 the closest point, 3 refitting, 4 all of it.
+/// Sends the camera to look straight down if `top` is 1, or diagonally if 0. `now` skips the trip.
+@export("view_from")
+pub fn look_from(view: u64, top: u32, now: u32) {
+    std.hot.with_box_mut<Scene, ()>(view) { mut s =>
+        s.look_from(top == 1)
+        if now == 1 { s.arrive() }
+    }
+}
+
+/// Picks what to show: 0 boxes, 1 a ray, 2 the closest point, 3 refitting, 4 all of it,
+/// 5 line of sight, 6 every hit along a ray, 7 the triangle under the pointer.
 @export("view_show")
 pub fn show(view: u64, what: u32) {
     std.hot.with_box_mut<Scene, ()>(view) { mut s =>
@@ -30,12 +40,24 @@ pub fn show(view: u64, what: u32) {
             2 => .Closest
             3 => .Refit
             4 => .All
+            5 => .Sight
+            6 => .Hits
+            7 => .Pick
             _ => .Boxes
         }
     }
 }
 
-/// Aims the ray at what's under the pointer. `x` and `y` run from -1 to 1; anything outside
+/// Splits the drawn boxes this many times, or draws none if 0. Returns how many there are.
+@export("view_boxes")
+pub fn boxes(view: u64, levels: u32) -> u32 {
+    std.hot.with_box_mut<Scene, u32>(view) { mut s =>
+        s.boxes = levels.to_u64()
+        s.box_count().to_u32()
+    }
+}
+
+/// Aims the ray at what's under the pointer, or puts the closest point's ball there. `x` and `y` run from -1 to 1; anything outside
 /// lets go.
 @export("view_point")
 pub fn point(view: u64, x: f32, y: f32) {
