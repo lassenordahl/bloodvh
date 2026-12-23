@@ -5,46 +5,52 @@
 :root { --gap: 32px; --inset: 20px; --edge: clamp(32px, 6vh, 64px); }
 .stage, .shapes, .docs { width: min(1200px, 100% - 2 * var(--gap)); margin-inline: auto; }
 
-/* Front page. Words and code are in the left column, and scenes in the right one, all the way
-   down. The first row fills the window, with as much space above it as below. */
-.stage, .shapes { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--gap); }
-.stage { height: calc(100vh - 2 * var(--edge)); min-height: 600px; max-height: 760px; padding: var(--edge) 0; }
+/* Front page. The first row has the window to itself, in the middle of it. */
+.stage { box-sizing: border-box; display: grid; grid-template: clamp(560px, 100vh - 2 * var(--edge) - 28px, 800px) 12px / minmax(0, 5fr) minmax(0, 7fr); gap: 16px var(--gap); align-content: center; min-height: min(100vh, 1100px); padding: var(--edge) 0; }
 .words { display: flex; flex-direction: column; justify-content: space-between; min-height: 0; }
-.words header p { text-wrap: balance; }
 .words header { display: flex; flex-direction: column; gap: 8px; }
 .words h1 { margin-top: -3px; font-size: 2.25rem; line-height: 1; }
-.words .ld-caption { margin: 0 0 -3px; }
-.shapes { grid-auto-rows: 1fr; margin-bottom: var(--edge); }
+
+/* Scenes on the left, and the code for them on the right. */
+.shapes { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); grid-auto-rows: 1fr; gap: var(--gap); margin-bottom: var(--edge); }
 .shapes > pre { box-sizing: border-box; margin: 0; padding: var(--inset); font-size: var(--ld-ui); line-height: 19px; }
 
-/* Scenes: an outline, with the controls inside it. */
+/* Scenes. */
 figure { position: relative; box-sizing: border-box; min-height: 0; margin: 0; border: 2px solid var(--ld-rule); }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; image-rendering: pixelated; }
 canvas:active { cursor: grabbing; }
-.views, .scene > label { position: absolute; left: var(--inset); font-size: var(--ld-ui); line-height: 1; }
-.views { top: var(--inset); display: flex; gap: 12px; }
+.views { position: absolute; top: var(--inset); left: var(--inset); display: flex; gap: 12px; font-size: var(--ld-ui); line-height: 1; }
 .views button { padding: 0; border: 0; background: none; color: var(--ld-ink-3); font: inherit; cursor: pointer; }
 .views button:hover { text-decoration: underline; }
 .views [aria-pressed="true"] { color: var(--ld-ink); }
-.scene > label { right: var(--inset); bottom: var(--inset); display: grid; grid-template-columns: auto 1fr 3ch; align-items: center; gap: 12px; }
-.scene input { width: 100%; height: 12px; margin: 0; accent-color: var(--ld-ink); }
-.scene output { text-align: right; }
+.slider { grid-column: 2; display: grid; grid-template-columns: auto 1fr 3ch; align-items: center; gap: 12px; font-size: var(--ld-ui); line-height: 1; }
+.slider input { width: 100%; height: 12px; margin: 0; accent-color: var(--ld-ink); }
+.slider output { text-align: right; }
 
+/* The steps take turns, and the line above each one fills while it's on. */
 .steps { display: contents; list-style: none; }
-.steps > li { cursor: pointer; }
+.steps > li { position: relative; padding-top: 16px; cursor: pointer; }
+.steps > li::before, .steps > li::after { content: ""; position: absolute; top: 0; left: 0; width: 100%; height: 2px; background: var(--ld-hover); }
+.steps > li::after { background: var(--red); transform: scaleX(0); transform-origin: left; }
+.steps > .is-on::after { transform: none; }
+.is-playing > .is-on::after { animation: turn 7.2s linear; }
+.is-paused > .is-on::after { animation-play-state: paused; }
+@keyframes turn { from { transform: scaleX(0); } }
+.steps > li > * { opacity: 0.45; transition: opacity var(--ld-hover-t); }
+.steps > .is-on > *, .steps > li:hover > * { opacity: 1; }
 .steps h2 { margin-bottom: 6px; }
 .steps button { padding: 0; border: 0; background: none; color: inherit; font: 700 var(--ld-h2) var(--ld-font); cursor: pointer; }
-.steps li:hover button { text-decoration: underline; }
 .steps .is-on button { color: var(--red); }
 
 .bars { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 4px 10px; margin-top: 10px; font-size: var(--ld-tiny); }
 .bars > span:nth-child(3n) { text-align: right; font-variant-numeric: tabular-nums; }
 .bar { height: 6px; background: var(--ld-hover); }
-/* Every bar grows at the same speed, so the fastest library finishes first. */
-.bar > i { display: block; width: calc(var(--part) * 100%); height: 100%; background: var(--ld-ink); transform: scaleX(0); transform-origin: left; transition: transform calc(var(--part) * 1.6s) linear; }
+.bar > i { display: block; width: calc(var(--part) * 100%); height: 100%; background: var(--ld-ink); transform-origin: left; }
 .bar:nth-child(2) > i { background: var(--red); }
-.is-full .bar > i { transform: none; }
-@media (prefers-reduced-motion: reduce) { .bar > i { transition: none; } }
+/* When a step comes on, its bars race: all at the same speed, so the fastest library is done first. */
+.is-on .bar > i { animation: fill calc(var(--part) * 1.6s) linear; }
+@keyframes fill { from { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .steps > li::after, .bar > i { animation: none !important; } }
 
 pre .k { color: var(--red); }
 pre .c { color: var(--ld-ink-3); }
@@ -85,12 +91,13 @@ pre { white-space: pre-wrap; }
 
 @media (max-width: 900px) {
   :root { --gap: 20px; --inset: 14px; --edge: 20px; }
-  .stage { display: flex; flex-direction: column; height: auto; max-height: none; }
-  /* The scene stays in view while the steps scroll under it. */
+  .stage { display: flex; flex-direction: column; min-height: 0; }
+  /* The scene stays in view while the steps scroll under it, which picks them, so no timer. */
   .words { display: contents; }
-  .words .ld-caption { order: 3; }
-  .steps { display: flex; flex-direction: column; gap: 28px; order: 2; margin: 0; padding: 0; }
+  .steps { display: flex; flex-direction: column; gap: 28px; order: 3; margin: 0; padding: 0; }
+  .steps > li::after { animation: none !important; }
   .scene { position: sticky; top: 0; z-index: 1; order: 1; flex: none; height: 54vh; background: var(--ld-bg); }
+  .slider { order: 2; }
   .shapes, .docs, article section { grid-template-columns: minmax(0, 1fr); }
   .shapes { grid-auto-rows: auto; }
   .shapes > figure { height: 300px; }

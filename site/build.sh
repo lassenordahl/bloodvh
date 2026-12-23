@@ -3,8 +3,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 rm -rf site/dist
-mkdir -p site/dist
-blood build viewer.start --emit cdylib --target wasm32-unknown-unknown --release --opt=3 -o site/dist/viewer.wasm
+mkdir -p site/dist/assets
+blood build viewer.start --emit cdylib --target wasm32-unknown-unknown --release --opt=3 -o site/dist/assets/viewer.wasm
+cp -R site/ld.css site/site.css site/*.js site/fonts site/dist/assets/
 blood run site.main
-cp -R site/ld.css site/site.css site/*.js site/fonts site/dist/
+# Name the folder after what's in it, so that browsers never mix files from two versions.
+version=$(cat site/dist/assets/*.* | cksum | cut -d' ' -f1)
+mv site/dist/assets "site/dist/$version"
+for page in site/dist/index.html site/dist/docs/index.html; do
+  sed "s/{assets}/$version/g" "$page" > "$page.new"
+  mv "$page.new" "$page"
+done
 chmod -R u=rwX,go=rX site/dist

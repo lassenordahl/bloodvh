@@ -111,10 +111,24 @@ priv fn Scene.aim(mut s: Scene) {
         let wide = corner.dot(right).abs() / aspect
         distance = distance.max(corner.dot(back) + wide.max(corner.dot(up).abs()) / slope)
     }
-    distance *= 1.06
     s.eye = middle.add(back.scale(distance))
     let camera = math.Mat4.look_at_rh(s.eye, middle, up)
     s.view = math.Mat4.perspective_rh_zo(LENS, aspect, distance * 0.1, distance * 3.0).mul(camera)
+    // Center what the room covers on the picture, and leave the same margin around it every time.
+    let low = math.Vec2.new(1.0, 1.0)
+    let top = math.Vec2.new(-1.0, -1.0)
+    for i in 0..8 {
+        let q = s.view.mul_vec4(box_corner(s.room, i).extend(1.0))
+        low = math.Vec2.new(low.x.min(q.x / q.w), low.y.min(q.y / q.w))
+        top = math.Vec2.new(top.x.max(q.x / q.w), top.y.max(q.y / q.w))
+    }
+    let zoom = (1.84 / (top.x - low.x)).min(1.68 / (top.y - low.y))
+    s.view = math.Mat4.from_cols(
+        math.Vec4.new(zoom, 0.0, 0.0, 0.0),
+        math.Vec4.new(0.0, zoom, 0.0, 0.0),
+        math.Vec4.new(0.0, 0.0, 1.0, 0.0),
+        math.Vec4.new((low.x + top.x) * -0.5 * zoom, (low.y + top.y) * -0.5 * zoom, 0.0, 1.0),
+    ).mul(s.view)
     s.inverse = s.view.try_inverse() ?? math.Mat4.IDENTITY
 }
 

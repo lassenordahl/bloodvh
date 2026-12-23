@@ -1,6 +1,6 @@
 # bloodvh
 
-Fast raycasts and closest-point queries on triangle meshes, for [Blood](https://blood-lang.org).
+A mesh BVH library written in [Blood](https://blood-lang.org), with fast raycasts and closest points.
 Use it for mouse picking, collision, line of sight and measuring distances. It's a bounding
 volume hierarchy (BVH): a tree of boxes that lets a query skip almost every triangle.
 
