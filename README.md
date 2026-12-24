@@ -99,20 +99,6 @@ instance. Call `set_instances` when instances move; it is cheap enough to call e
 - [geoio](https://github.com/adonm/blood-geoio): Shapefile, FlatGeobuf, GeoPackage and other map files
 - [pmtiles](https://github.com/adonm/blood-pmtiles): PMTiles and MBTiles map tiles
 
-## Coding agents
-
-To have coding agents use this package, add this to your project's `AGENTS.md`:
-
-```text
-Use the bloodvh package for raycasts, picking, line of sight, closest points and overlap tests on
-triangle meshes. Don't write your own ray-triangle or point-triangle loop.
-List its API with `blood map --sig 'bloodvh.*'`, and read `blood show --docs bloodvh.Bvh.raycast`.
-Build one Bvh and reuse it for many queries.
-```
-
-There is also an [`llms.txt`](https://lassenordahl.github.io/bloodvh/llms.txt), and
-[the docs as one Markdown file](https://lassenordahl.github.io/bloodvh/docs/index.md).
-
 ## Speed
 
 Times in milliseconds for the whole job, on a mesh of 500,000 triangles; lower is better. Best of
