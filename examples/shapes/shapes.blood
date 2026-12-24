@@ -1,0 +1,85 @@
+/// The code on the front page of the site, which copies it from here.
+namespace shapes
+
+// Mouse picking. Returns a point slightly in front of the surface.
+pub fn pick(
+    bvh: bloodvh.Bvh,
+    inverse: math.Mat4,
+    mouse: math.Vec2,
+) -> Option<math.Vec3> {
+    let ray = bloodvh.screen_ray(inverse, mouse.x, mouse.y)
+    let .Some(hit) = bvh.raycast(ray) else { return .None }
+
+    // Offset toward the camera, so a marker is not half inside the mesh.
+    let back = ray.dir.normalize_or_zero().scale(-0.1)
+    .Some(ray.at(hit.t).add(back))
+}
+
+// Line of sight between two points.
+pub fn can_see(
+    bvh: bloodvh.Bvh,
+    from: math.Vec3,
+    to: math.Vec3,
+) -> bool {
+    let ray = math.Ray.new(from, to.sub(from))
+
+    // `t` is 1 at `to`. Stop just before it.
+    let limits = bloodvh.RayOptions { max_t: 0.999 }
+    !bvh.occluded(ray, limits)
+}
+
+// Move a blood cell, and keep it out of the artery's wall.
+pub fn drift(bvh: bloodvh.Bvh, mut cell: Cell, seconds: f32) {
+    cell.at = cell.at.add(cell.speed.scale(seconds))
+
+    // Closest point on the wall within the cell's radius.
+    let touching = bvh.closest_point(cell.at, cell.radius)
+    let .Some(near) = touching else { return }
+
+    // Move it out to a distance of one radius.
+    let out = cell.at.sub(near.point).normalize_or_zero()
+    cell.at = near.point.add(out.scale(cell.radius))
+}
+
+// Move the vertices, then refit the tree.
+pub fn beat(
+    mut bvh: bloodvh.Bvh,
+    rest: [math.Vec3],
+    indices: [u32],
+    time: f32,
+) fails { bloodvh.Error } {
+    let moved = rest.to_vec()
+    for vertex in 0..rest.len() {
+        let pulse = std.f32.sin(rest[vertex].x - time * 3.0)
+        moved[vertex].y *= 1.0 + 0.2 * pulse.max(0.0)
+    }
+    bvh.refit(moved, indices)?
+}
+
+@derive(Copy)
+pub struct Cell { pub at: math.Vec3, pub speed: math.Vec3, pub radius: f32 }
+
+test "the front page's code does what it says" {
+    // A wall at z = 0, facing +z.
+    let positions = [math.Vec3.new(-9.0, -9.0, 0.0), math.Vec3.new(9.0, -9.0, 0.0), math.Vec3.new(0.0, 9.0, 0.0)]
+    let indices = [0u32, 1, 2]
+    let bvh = bloodvh.Bvh.build(positions, indices)?
+
+    // This camera sees x and y as they are, from z = 1 down to z = -1.
+    let inverse = math.Mat4.from_cols(math.Vec4.new(1.0, 0.0, 0.0, 0.0), math.Vec4.new(0.0, 1.0, 0.0, 0.0), math.Vec4.new(0.0, 0.0, -2.0, 0.0), math.Vec4.new(0.0, 0.0, 1.0, 1.0))
+    let .Some(spot) = pick(bvh, inverse, math.Vec2.new(0.5, 0.25)) else { fail std.Malformed { at: 0 } }
+    assert spot.distance(math.Vec3.new(0.5, 0.25, 0.1)) < 0.0001
+
+    assert !can_see(bvh, math.Vec3.new(0.0, 0.0, 1.0), math.Vec3.new(0.0, 0.0, -1.0))
+    assert can_see(bvh, math.Vec3.new(0.0, 0.0, 1.0), math.Vec3.new(1.0, 0.0, 0.0))
+
+    let cell = Cell { at: math.Vec3.new(0.0, 0.0, 2.0), speed: math.Vec3.new(0.0, 0.0, -1.0), radius: 0.5 }
+    drift(bvh, mut cell, 1.0)
+    assert cell.at.z == 1.0
+    drift(bvh, mut cell, 0.75)
+    assert (cell.at.z - 0.5).abs() < 0.0001
+
+    // At x = -9 the pulse is sin(-9 + 9 + pi / 2), its peak.
+    beat(mut bvh, positions, indices, -3.0 - std.f32.PI / 6.0)?
+    assert (bvh.bounds().min.y + 10.8).abs() < 0.001
+}

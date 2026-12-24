@@ -1,0 +1,128 @@
+/// A thick artery with a branch as thick as itself, and red blood cells, as one triangle mesh.
+namespace viewer
+
+// The box the scene sits in. Arteries run from wall to wall.
+priv const ROOM: math.Aabb = math.Aabb {
+    min: math.Vec3 { x: -6.0, y: -5.0, z: -2.1 }
+    max: math.Vec3 { x: 6.0, y: 5.0, z: 3.1 }
+}
+
+priv const RADIUS: f32 = 1.1
+// Rings along each artery, and points around each ring.
+priv const RINGS: u64 = 64
+priv const SIDES: u64 = 32
+// How far from a fork its walls are rounded into each other, and how round they get.
+priv const FORK: f32 = 3.4
+priv const ROUND: f32 = 1.3
+
+// A curve from the first point to the last, pulled toward the two between.
+priv struct Tube { points: Vec<math.Vec3> }
+
+pub struct Artery {
+    priv tubes: Vec<Tube>
+    priv cells: Vec<Cell>
+    pub indices: Vec<u32>
+}
+
+@derive(Copy)
+priv struct Ring { at: math.Vec3, side: math.Vec3, up: math.Vec3, radius: f32 }
+
+/// `arteries` is 0, 1, or 2 for one that splits. Up to seven `cells` float around them.
+pub fn Artery.new(arteries: u64, cells: u64) -> Artery {
+    let paths: Vec<Vec<math.Vec3>> = [
+        [math.Vec3.new(-6.0, -2.6, 0.3), math.Vec3.new(-2.2, -2.6, 0.3), math.Vec3.new(2.0, 2.0, -0.2), math.Vec3.new(6.0, 2.0, -0.2)],
+        [math.Vec3.new(-1.0, -0.85, 0.06), math.Vec3.new(-0.6, 1.2, 0.2), math.Vec3.new(-2.4, 2.8, 0.0), math.Vec3.new(-2.4, 5.0, 0.0)],
+    ]
+    let tubes: Vec<Tube> = [Tube { points: paths[i].clone() } for i in 0..std.num.min(arteries, 2)]
+    let indices: Vec<u32> = []
+    for tube in 0..tubes.len() {
+        for ring in 0..RINGS - 1 {
+            let start = (tube * RINGS + ring) * SIDES
+            for side in 0..SIDES {
+                let next = (side + 1) % SIDES
+                for i in [side, next, side + SIDES, next, next + SIDES, side + SIDES] { indices.push((start + i).to_u32()) }
+            }
+        }
+    }
+    let placed = place_cells(arteries, cells)
+    for cell in 0..placed.len() { join_cell(mut indices, tubes.len() * RINGS * SIDES + cell * CELL_POINTS) }
+    Artery { tubes, cells: placed, indices }
+}
+
+/// Where every vertex is at `time`, in seconds.
+pub fn Artery.positions(artery: Artery, time: f32) -> Vec<math.Vec3> {
+    let rings: Vec<Ring> = []
+    for tube in artery.tubes { push_rings(mut rings, tube, time) }
+    // Only the rings around a fork can touch another artery.
+    let forks: Vec<math.Vec3> = [rings[tube * RINGS].at for tube in 1..artery.tubes.len()]
+    let close: Vec<Vec<Ring>> = [[r for r in rings if r.at.distance(fork) < FORK + RADIUS * 2.0] for fork in forks]
+    let owner: Vec<Vec<u64>> = [[i / RINGS for i in 0..rings.len() if rings[i].at.distance(fork) < FORK + RADIUS * 2.0] for fork in forks]
+    let positions: Vec<math.Vec3> = Vec.with_capacity(rings.len() * SIDES)
+    for ring in rings {
+        for i in 0..SIDES {
+            let (sin, cos) = std.f32.sin_cos(std.f32.TAU * i.to_f32() / SIDES.to_f32())
+            let out = ring.side.scale(cos).add(ring.up.scale(sin))
+            let p = ring.at.add(out.scale(ring.radius))
+            for fork in 0..forks.len() {
+                if ring.at.distance(forks[fork]) > FORK { continue }
+                // Push the wall out to where both arteries' walls, rounded into each other, are.
+                // What's deep inside the other one stays there, out of sight.
+                let pushed: f32 = 0.0
+                for _ in 0..6 {
+                    let gap = wall(p, close[fork], owner[fork])
+                    if gap > -0.002 || pushed > RADIUS { break }
+                    p = p.add(out.scale(0.0 - gap))
+                    pushed -= gap
+                }
+            }
+            positions.push(p)
+        }
+    }
+    for cell in artery.cells { push_cell(mut positions, cell, time) }
+    positions
+}
+
+// How far `p` is outside the arteries' rounded wall. Negative inside.
+priv fn wall(p: math.Vec3, rings: Vec<Ring>, owner: Vec<u64>) -> f32 {
+    let a = std.f32.INFINITY
+    let b = std.f32.INFINITY
+    for i in 0..rings.len() {
+        let gap = p.distance(rings[i].at) - rings[i].radius
+        if owner[i] == 0 { a = a.min(gap) } else { b = b.min(gap) }
+    }
+    let blend = ((ROUND - (a - b).abs()) / ROUND).max(0.0)
+    a.min(b) - blend * blend * ROUND * 0.25
+}
+
+priv fn push_rings(mut rings: Vec<Ring>, tube: Tube, time: f32) {
+    let side = math.Vec3.Z
+    for i in 0..RINGS {
+        let along = i.to_f32() / (RINGS - 1).to_f32()
+        let at = middle(tube, along, time)
+        let ahead = middle(tube, along + 0.01, time).sub(middle(tube, along - 0.01, time)).normalize_or_zero()
+        side = side.sub(ahead.scale(side.dot(ahead))).normalize_or_zero()
+        rings.push(Ring { at, side, up: ahead.cross(side), radius: RADIUS * (1.0 + 0.13 * beat(at, time)) })
+    }
+}
+
+// The middle of the artery, from 0 at its start to 1 at its end. It sways a little.
+priv fn middle(tube: Tube, along: f32, time: f32) -> math.Vec3 {
+    let back = 1.0 - along
+    let p = tube.points[0].scale(back * back * back)
+        .add(tube.points[1].scale(3.0 * back * back * along))
+        .add(tube.points[2].scale(3.0 * back * along * along))
+        .add(tube.points[3].scale(along * along * along))
+    // Sway by place rather than by artery, so that forks stay joined, and not at all at the walls.
+    let free = smooth((ROOM.max.x - p.x.abs()) / 3.0) * smooth((ROOM.max.y - p.y) / 3.0)
+    p.add(math.Vec3.new(
+        0.18 * std.f32.sin(time * 0.8 + p.y * 0.5),
+        0.22 * std.f32.sin(time * 0.7 + p.x * 0.45),
+        0.2 * std.f32.sin(time * 0.6 + p.x * 0.35 + p.y * 0.3),
+    ).scale(free))
+}
+
+// Pulses that run up from the lower left: 1 at their peak, 0 between them.
+priv fn beat(at: math.Vec3, time: f32) -> f32 {
+    let wave = std.f32.sin((at.x + at.y.abs() * 0.7) * 0.9 - time * 2.6).max(0.0)
+    wave * wave
+}

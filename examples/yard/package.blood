@@ -1,0 +1,7 @@
+/// A scene of several meshes, with mouse picking and a bouncing ball.
+Package {
+    name: "yard"
+    src: "."
+    entry: "yard.main"
+    deps: [Dep { name: "bloodvh" }, Dep { name: "math", source: .Blood }]
+}

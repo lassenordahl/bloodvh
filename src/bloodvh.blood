@@ -1,0 +1,422 @@
+/// Raycasts, closest points and overlap tests on triangle meshes.
+///
+/// Build a `Bvh` once from vertex and index buffers, then query it. It stores a packed copy of the
+/// triangles, and does not borrow, change or reorder your buffers.
+///
+/// `BoxBvh` is a tree over bounding boxes, and `Scene` is a tree over mesh instances. `Triangle` has
+/// the individual triangle tests. No I/O or capabilities. Queries don't allocate.
+namespace bloodvh
+
+/// A bounding volume hierarchy over a triangle mesh. Built by `Bvh.build`.
+pub struct Bvh {
+    // Parents come before their children, and siblings sit side by side.
+    priv nodes: Vec<Node>
+    // Triangles in leaf order, and the caller's number for each.
+    priv tris: Vec<Triangle>
+    priv ids: Vec<u32>
+}
+
+/// Why building, refitting or loading failed. Queries can't fail.
+@derive(Eq, Show, Copy)
+pub enum Error {
+    /// `indices.len()` is not a multiple of three.
+    IncompleteTriangle
+    /// `indices[at]` is out of range for `positions`.
+    IndexOutOfRange { at: u64 }
+    /// More than `u32.MAX` triangles or instances.
+    TooManyTriangles
+    /// `refit` was called with a different number of triangles or boxes. Build a new tree instead.
+    CountChanged
+    /// The bytes are not a saved tree, or the tree was saved for a different number of triangles.
+    BadData
+    /// `instances[at]` refers to a mesh that is not in the scene.
+    NoSuchMesh { at: u64 }
+    /// The transform of `instances[at]` is singular or not finite.
+    BadTransform { at: u64 }
+}
+
+/// Which side of a triangle a ray hit. Vertices are counterclockwise seen from the front.
+@derive(Eq, Show, Copy)
+pub enum Side { Front, Back }
+
+/// Returned by a callback to continue or stop the query.
+@derive(Eq, Show, Copy)
+pub enum Next { Continue, Stop }
+
+/// A ray hit. The position is `ray.at(hit.t)`.
+@derive(Eq, Copy)
+pub struct Hit {
+    /// Which triangle: its first index is `indices[triangle * 3]`.
+    pub triangle: u32
+    /// Distance along the ray, in multiples of `ray.dir`.
+    pub t: f32
+    /// Barycentric weight of the second vertex. The weight of the first is `1 - u - v`.
+    pub u: f32
+    /// Barycentric weight of the third vertex.
+    pub v: f32
+    /// Unit normal of the triangle's front side, for hits on either side.
+    pub normal: math.Vec3
+    pub side: Side
+}
+
+/// Limits for a ray query, such as `RayOptions { max_t: 10.0 }`.
+@derive(Eq, Show, Copy)
+pub struct RayOptions {
+    /// Ignore anything nearer. A hit at exactly `min_t` counts. For a ray that starts on the
+    /// mesh, a small value skips the triangle it starts on. Below zero is the same as zero.
+    pub min_t: f32 = 0.0
+    /// Ignore anything farther. A hit at exactly `max_t` counts.
+    pub max_t: f32 = std.f32.INFINITY
+    /// Count only this side. `.None` counts both.
+    pub only: Option<Side> = .None
+}
+
+/// The closest point on the mesh to a query point.
+@derive(Eq, Copy)
+pub struct Closest {
+    /// Which triangle: its first index is `indices[triangle * 3]`.
+    pub triangle: u32
+    /// The closest point, on the triangle's surface.
+    pub point: math.Vec3
+    pub distance: f32
+    /// Weight of the triangle's second vertex. The first weighs `1 - u - v`.
+    pub u: f32
+    /// Weight of the triangle's third vertex.
+    pub v: f32
+    /// Unit normal of the triangle's front, or zero if it has no area. On an edge or corner this
+    /// is only one of the triangles that meet there, so don't use it to tell inside from outside.
+    pub normal: math.Vec3
+}
+
+/// Builds a tree from vertex positions and three indices per triangle.
+/// A triangle with a NaN or infinite corner is kept, but nothing ever finds it.
+///
+/// Build one tree per mesh and reuse it. When vertices move, call `refit`, which is faster than
+/// building.
+///
+/// ```blood
+/// let bvh = bloodvh.Bvh.build(positions, indices)?
+/// if bvh.raycast(ray) is .Some(hit) { select(hit.triangle) }
+/// ```
+pub fn Bvh.build(positions: [math.Vec3], indices: [u32]) -> Bvh fails { Error } {
+    let count = inspect(positions, indices)?
+    let (boxes, ids) = collect_boxes(count) { triangle => corners(positions, indices, triangle) }
+    let nodes = plan_boxes(mut boxes, mut ids)
+    let tris = gather_tris(ids.view_of()) { triangle => corners(positions, indices, triangle) }
+    Bvh { nodes, tris, ids }
+}
+
+/// Builds a tree from triangles in any layout: `triangle_at` is called with each number below
+/// `count`, more than once. Use it for packed floats, `u16` indices or interleaved vertices.
+///
+/// ```blood
+/// // Nine floats per triangle, and no indices.
+/// let bvh = bloodvh.Bvh.build_with((floats.len() / 9).to_u32()) { triangle =>
+///     let at = triangle.to_u64() * 9
+///     bloodvh.Triangle.new(
+///         math.Vec3.new(floats[at], floats[at + 1], floats[at + 2]),
+///         math.Vec3.new(floats[at + 3], floats[at + 4], floats[at + 5]),
+///         math.Vec3.new(floats[at + 6], floats[at + 7], floats[at + 8]),
+///     )
+/// }
+/// ```
+pub fn Bvh.build_with(count: u32, triangle_at: u32 -> Triangle) -> Bvh {
+    let (boxes, ids) = collect_boxes(count, triangle_at)
+    let nodes = plan_boxes(mut boxes, mut ids)
+    let tris = gather_tris(ids.view_of(), triangle_at)
+    Bvh { nodes, tris, ids }
+}
+
+@inline(always)
+priv fn collect_boxes(count: u32, triangle_at: u32 -> Triangle) -> (Vec<Box4>, Vec<u32>) {
+    let n = count.to_u64()
+    let boxes: Vec<Box4> = Vec.with_capacity(n)
+    let ids: Vec<u32> = Vec.with_capacity(n)
+    let inf = std.simd.f32x4.splat(std.f32.INFINITY)
+    let neg_inf = std.simd.f32x4.splat(std.f32.NEG_INFINITY)
+    for i in 0..n {
+        let id = i.to_u32()
+        let t = triangle_at(id)
+        if tri_finite(t) {
+            let a = v4(t.a)
+            let b = v4(t.b)
+            let c = v4(t.c)
+            boxes.push(Box4 {
+                lo: std.simd.f32x4.min(std.simd.f32x4.min(a, b), c)
+                hi: std.simd.f32x4.max(std.simd.f32x4.max(a, b), c)
+            })
+        } else {
+            boxes.push(Box4 { lo: inf, hi: neg_inf })
+        }
+        ids.push(id)
+    }
+    (boxes, ids)
+}
+
+@inline(always)
+priv fn gather_tris(ids: [u32], triangle_at: u32 -> Triangle) -> Vec<Triangle> {
+    let tris: Vec<Triangle> = Vec.with_capacity(ids.len())
+    for id in ids { tris.push(usable(triangle_at(id))) }
+    tris
+}
+
+/// Updates the tree after vertices move. Faster than building a new one, and does not allocate.
+///
+/// ```blood
+/// // Every frame: move the vertices, then the tree.
+/// animate(mut positions, time)
+/// bvh.refit(positions, indices)?
+/// ```
+///
+/// Queries get slower if the shape changes a lot. Build a new tree in that case.
+///
+/// `indices` may point at different vertices, but the number of triangles must stay the same.
+/// If this fails, the tree is unchanged.
+pub fn Bvh.refit(mut bvh: Bvh, positions: [math.Vec3], indices: [u32]) fails { Error } {
+    if indices.len() != bvh.ids.len() * 3 { fail .CountChanged }
+    let _ = inspect(positions, indices)?
+    bvh.refit_with() { triangle => corners(positions, indices, triangle) }
+}
+
+/// `refit` for a tree made by `build_with`, or for any other layout.
+pub fn Bvh.refit_with(mut bvh: Bvh, triangle_at: u32 -> Triangle) {
+    let nodes = bvh.nodes.view_of_mut()
+    let tris = bvh.tris.view_of_mut()
+    refit_mesh(mut nodes, mut tris, bvh.ids, triangle_at)
+}
+
+@inline(always)
+priv fn refit_mesh(mut nodes: [Node], mut tris: [Triangle], ids: [u32], triangle_at: u32 -> Triangle) {
+    let none = math.Vec3.splat(std.f32.NAN)
+    for back in 1..=nodes.len() {
+        let at = nodes.len() - back
+        let node = nodes[at]
+        let box = math.Aabb.EMPTY
+        if node.count > 0 {
+            for slot in first_of(node)..end_of(node) {
+                let t = triangle_at(ids[slot])
+                if tri_finite(t) {
+                    tris[slot] = t
+                    box = join(box, math.Aabb.new(lesser(lesser(t.a, t.b), t.c), greater(greater(t.a, t.b), t.c)))
+                } else {
+                    tris[slot] = Triangle { a: none, b: none, c: none }
+                }
+            }
+        } else {
+            let left = node.first.to_u64()
+            box = join(box_of(nodes[left]), box_of(nodes[left + 1]))
+        }
+        nodes[at].lo = box.min
+        nodes[at].hi = box.max
+    }
+}
+
+/// The nearest ray hit, or `.None`.
+///
+/// ```blood
+/// let ray = math.Ray.new(eye, target.sub(eye))
+/// if bvh.raycast(ray) is .Some(hit) {
+///     place_marker(ray.at(hit.t), hit.normal)
+///     highlight(hit.triangle)
+/// }
+/// ```
+///
+/// If several hits are equally near, the lowest triangle number wins. A ray with a zero direction,
+/// or anything infinite or NaN in it, hits nothing.
+pub fn Bvh.raycast(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}) -> Option<Hit> {
+    let .Some(met) = bvh.nearest_met(ray, options) else { return .None }
+    .Some(hit_of(met, bvh.tris[met.slot], bvh.ids[met.slot]))
+}
+
+/// The nearest hit that `keep` accepts. `keep` is called in no particular order, and also for hits
+/// that are not the nearest.
+///
+/// ```blood
+/// // Skip the transparent parts of a texture.
+/// let hit = bvh.raycast_where(ray) { hit => opacity(hit.triangle, hit.u, hit.v) > 0.5 }
+/// ```
+pub fn Bvh.raycast_where(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}, keep: Hit -> bool fails E) -> Option<Hit> fails E {
+    if !can_hit(ray) { return .None }
+    let best: Option<Hit> = .None
+    let lowest = std.u32.MAX
+    walk_ray(bvh.nodes, slabs_of(ray, options.min_t), options.max_t) { slot, mut limit =>
+        if counted(bvh, ray, options, slot, limit) is .Some(met) {
+            let id = bvh.ids[met.slot]
+            if met.t < limit || best.is_none() || id < lowest {
+                let hit = hit_of(met, bvh.tris[met.slot], id)
+                if keep(hit)? {
+                    limit = met.t
+                    lowest = id
+                    best = .Some(hit)
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Whether a ray hits anything. Quicker than `raycast`, because it stops at the first hit it finds.
+///
+/// ```blood
+/// // `t` is 1 at the target. Stop just short of it, so a target on the mesh doesn't block itself.
+/// let ray = math.Ray.new(eye, target.sub(eye))
+/// let limits = bloodvh.RayOptions { max_t: 0.999 }
+/// let visible = !bvh.occluded(ray, limits)
+/// ```
+pub fn Bvh.occluded(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}) -> bool {
+    if !can_hit(ray) { return false }
+    let found = false
+    walk_ray(bvh.nodes, slabs_of(ray, options.min_t), options.max_t) { slot, mut limit =>
+        if (counted(bvh, ray, options, slot, limit).is_some()) {
+            found = true
+            limit = -1.0
+        }
+    }
+    found
+}
+
+/// Calls `f` with every ray hit, in no particular order, until it returns `.Stop`.
+///
+/// ```blood
+/// bvh.for_each_hit(ray) { hit =>
+///     damage(hit.triangle)
+///     .Continue
+/// }
+/// ```
+///
+/// If `f` fails, the query stops. A ray through a shared edge hits both triangles, so counting hits
+/// is not a reliable point-in-mesh test.
+pub fn Bvh.for_each_hit(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}, f: Hit -> Next fails E) fails E {
+    if !can_hit(ray) { return }
+    walk_ray(bvh.nodes, slabs_of(ray, options.min_t), options.max_t) { slot, mut limit =>
+        if counted(bvh, ray, options, slot, limit) is .Some(met) {
+            if f(hit_of(met, bvh.tris[met.slot], bvh.ids[met.slot]))? == Next.Stop { limit = -1.0 }
+        }
+    }
+}
+
+/// The point on the mesh nearest to `point`, or `.None` if nothing is within `max_distance`.
+///
+/// ```blood
+/// // Push a ball out of the mesh.
+/// if bvh.closest_point(ball, radius) is .Some(near) {
+///     let out = ball.sub(near.point).normalize_or_zero()
+///     ball = near.point.add(out.scale(radius))
+/// }
+/// ```
+///
+/// Something at exactly `max_distance` counts. Ties go to the lowest triangle number.
+pub fn Bvh.closest_point(bvh: Bvh, point: math.Vec3, max_distance: f32 = std.f32.INFINITY) -> Option<Closest> {
+    if !point.is_finite() || !(max_distance >= 0.0) { return .None }
+    let best: Option<Near> = .None
+    let lowest = std.u32.MAX
+    let found: u64 = 0
+    walk_near(bvh.nodes, max_distance.to_f64() * max_distance.to_f64(), { box => gap_sq(box, point) }) { slot, mut limit =>
+        let near = nearest_on(bvh.tris[slot], point)
+        if near.distance_sq < limit || (near.distance_sq == limit && bvh.ids[slot] < lowest) {
+            limit = near.distance_sq
+            lowest = bvh.ids[slot]
+            found = slot
+            best = .Some(near)
+        }
+    }
+    let .Some(near) = best else { return .None }
+    .Some(closest_of(near, bvh.tris[found], bvh.ids[found]))
+}
+
+/// The box around the whole mesh, as of the last build or refit.
+///
+/// ```blood
+/// // Place the camera so that the whole mesh is in view.
+/// let box = bvh.bounds()
+/// let back = box.extents().length() * 1.5
+/// let eye = box.center().add(math.Vec3.Z.scale(back))
+/// ```
+///
+/// Empty for an empty mesh.
+pub fn Bvh.bounds(bvh: Bvh) -> math.Aabb {
+    root_box(bvh.nodes)
+}
+
+/// How many triangles the mesh has.
+///
+/// ```blood
+/// let count = bvh.triangle_count()
+/// ```
+pub fn Bvh.triangle_count(bvh: Bvh) -> u32 { bvh.ids.len().to_u32() }
+
+/// Calls `f` with the tree's boxes `depth` levels down, for drawing.
+///
+/// ```blood
+/// // Draw one level of the tree, chosen with a slider.
+/// bvh.for_each_box(slider) { box => draw_outline(box) }
+/// ```
+///
+/// Level 0 is `bounds()`. For branches with fewer levels, `f` gets their leaf box.
+pub fn Bvh.for_each_box(bvh: Bvh, depth: u64, f: math.Aabb -> () fails E) fails E {
+    if bvh.nodes.is_empty() { return }
+    let level: Vec<u32> = [0]
+    for _ in 0..depth {
+        let next: Vec<u32> = []
+        for at in level {
+            let node = bvh.nodes[at.to_u64()]
+            if node.count > 0 { next.push(at) } else {
+                next.push(node.first)
+                next.push(node.first + 1)
+            }
+        }
+        if next.len() == level.len() { break }
+        level = move next
+    }
+    for at in level { f(box_of(bvh.nodes[at.to_u64()]))? }
+}
+
+/// The ray under a point on screen, from a camera's inverse view-projection matrix.
+///
+/// ```blood
+/// // From pixels, with 0 at the top left.
+/// let x = mouse.x / width * 2.0 - 1.0
+/// let y = 1.0 - mouse.y / height * 2.0
+/// let ray = bloodvh.screen_ray(inverse, x, y)
+/// if bvh.raycast(ray) is .Some(hit) { select(hit.triangle) }
+/// ```
+///
+/// `x` runs from -1 at the left to 1 at the right, and `y` from -1 at the bottom to 1 at the top.
+/// `t` is 0 on the near plane and 1 on the far plane. Expects depth from 0 (near) to 1 (far),
+/// as `math.Mat4.perspective_rh_zo` makes.
+pub fn screen_ray(inverse_view_projection: math.Mat4, x: f32, y: f32) -> math.Ray {
+    let near = inverse_view_projection.mul_vec4(math.Vec4.new(x, y, 0.0, 1.0))
+    let far = inverse_view_projection.mul_vec4(math.Vec4.new(x, y, 1.0, 1.0))
+    let origin = math.Vec3.new(near.x / near.w, near.y / near.w, near.z / near.w)
+    let end = math.Vec3.new(far.x / far.w, far.y / far.w, far.z / far.w)
+    math.Ray.new(origin, end.sub(origin))
+}
+
+priv fn root_box(nodes: [Node]) -> math.Aabb { if nodes.is_empty() { math.Aabb.EMPTY } else { box_of(nodes[0]) } }
+
+priv fn can_hit(ray: math.Ray) -> bool { ray.is_finite() && ray.dir != math.Vec3.ZERO }
+
+@inline(always)
+priv fn Bvh.nearest_met(bvh: Bvh, ray: math.Ray, options: RayOptions) -> Option<Met> {
+    if !can_hit(ray) { return .None }
+    let best: Option<Met> = .None
+    let lowest = std.u32.MAX
+    walk_ray(bvh.nodes, slabs_of(ray, options.min_t), options.max_t) { slot, mut limit =>
+        if counted(bvh, ray, options, slot, limit) is .Some(met) {
+            let id = bvh.ids[met.slot]
+            if met.t < limit || id < lowest {
+                limit = met.t
+                lowest = id
+                best = .Some(met)
+            }
+        }
+    }
+    best
+}
+
+// The ray meeting the triangle in `slot`, if the options and `limit` allow it.
+@inline(always)
+priv fn counted(bvh: Bvh, ray: math.Ray, options: RayOptions, slot: u64, limit: f32) -> Option<Met> {
+    let .Some(met) = meet(ray, bvh.tris[slot], slot) else { return .None }
+    if allows(options, met) && met.t <= limit { .Some(met) } else { .None }
+}

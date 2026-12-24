@@ -1,0 +1,92 @@
+/// The docs page: its menu, its sections and their pictures.
+namespace site
+
+// Splits Markdown before each heading.
+priv fn sections(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let part = ""
+    let in_code = false
+    for line in text.lines() {
+        if line.starts_with("```") { in_code = !in_code }
+        if !in_code && (line.starts_with("## ") || line.starts_with("### ")) {
+            if !part.trim().is_empty() { out.push(part) }
+            part = ""
+        }
+        part.push("$line\n")
+    }
+    out.push(part)
+    out
+}
+
+// A heading's words, without the link if it is one.
+priv fn heading(section: str) -> str {
+    let words = section.lines()[0].replace("#", "").trim().clone()
+    if words.starts_with("[") { words.split("](")[0].replace("[", "") } else { words }
+}
+
+// Links to every section. The API's entries sit under their headings.
+priv fn menu(docs: str) -> str {
+    let out = ""
+    for part in sections(docs) {
+        let name = heading(part)
+        let kind = if part.starts_with("### ") { " class=\"entry\"" } else { "" }
+        // The main type goes without saying; `BoxBvh` and the others don't.
+        let label = if name.starts_with("Bvh.") { name[4..name.len()].clone() } else { name.clone() }
+        out.push("<a$kind href=\"#${std.text.ascii_lower_str(name).replace(".", "").replace(" ", "-")}\">$label</a>\n")
+    }
+    out
+}
+
+priv fn article(docs: str) -> str {
+    let out = ""
+    for part in sections(docs) { out.push("<section>\n<div>\n${section_html(part)}</div>\n${picture(heading(part))}</section>\n") }
+    out
+}
+
+// A small live picture of what a function does, drawn by `site/viewer`. `show` is `view_show`'s.
+priv struct Picture { arteries: u64, cells: u64, show: u64, boxes: u64, about: str }
+
+priv fn picture(name: str) -> str {
+    let p = match name {
+        "Bvh.build" => Picture { arteries: 0, cells: 1, show: 0, boxes: 4, about: "A red blood cell inside the tree's boxes" }
+        "Bvh.refit" => Picture { arteries: 2, cells: 0, show: 3, boxes: 4, about: "Boxes following an artery as it beats" }
+        "Bvh.raycast" => Picture { arteries: 0, cells: 3, show: 1, boxes: 0, about: "A ray stopping at the first red blood cell it hits" }
+        "Bvh.occluded" => Picture { arteries: 0, cells: 1, show: 5, boxes: 0, about: "A line between two points that a red blood cell sometimes blocks" }
+        "Bvh.for_each_hit" => Picture { arteries: 0, cells: 3, show: 6, boxes: 0, about: "A ray through three red blood cells, with a dot at every hit" }
+        "Bvh.closest_point" => Picture { arteries: 1, cells: 3, show: 2, boxes: 0, about: "A ball growing around a point until it touches the mesh" }
+        "Bvh.bounds" => Picture { arteries: 0, cells: 3, show: 0, boxes: 1, about: "One box around three red blood cells" }
+        "Bvh.for_each_box" => Picture { arteries: 2, cells: 3, show: 0, boxes: 5, about: "Boxes around parts of an artery" }
+        "screen_ray" => Picture { arteries: 0, cells: 1, show: 7, boxes: 0, about: "The triangle under the pointer, and which way it faces" }
+        _ => return ""
+    }
+    "<figure><canvas data-arteries=\"${p.arteries}\" data-cells=\"${p.cells}\" data-show=\"${p.show}\" data-boxes=\"${p.boxes}\" role=\"img\" aria-label=\"${p.about}\"></canvas></figure>\n"
+}
+
+// A section as HTML. `md` would put a linked heading's address in its id, so the link goes in after.
+priv fn section_html(section: str) -> str {
+    let first = section.lines()[0].clone()
+    if !first.contains("](") { return html(section) }
+    let name = heading(section)
+    let link = first.split("](")[1].replace(")", "")
+    html(section.replace(first, "## $name")).replace(">$name</h2>", "><a href=\"$link\">$name</a></h2>")
+}
+
+// Markdown to HTML, with the Blood in it highlighted.
+priv fn html(text: str) -> str {
+    let out = ""
+    let part = ""
+    let in_blood = false
+    for line in text.lines() {
+        if !in_blood && line == "```blood" {
+            out.push(md.to_html_with(part, md.Options.plain()))
+            part = ""
+            in_blood = true
+        } else if in_blood && line == "```" {
+            out.push(highlight(part))
+            part = ""
+            in_blood = false
+        } else { part.push("$line\n") }
+    }
+    out.push(md.to_html_with(part, md.Options.plain()))
+    out
+}

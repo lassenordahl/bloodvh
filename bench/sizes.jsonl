@@ -1,0 +1,4 @@
+{"library":"bloodvh","bytes":20636,"gzip":8896}
+{"library":"parry3d","bytes":38877,"gzip":16158}
+{"library":"three-mesh-bvh","bytes":314007,"gzip":76717}
+{"library":"three-mesh-bvh without three.js","bytes":47619,"gzip":15708}

@@ -1,0 +1,9 @@
+/// A bounding volume hierarchy (BVH) for triangle meshes: raycasts, closest points and collision
+/// tests. For mouse picking, line of sight, physics, ray tracing and 3D games.
+Package {
+    name: "bloodvh"
+    version: "0.1.0"
+    src: "src"
+    deps: [Dep { name: "math", source: .Blood }]
+    caps: []
+}

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Writes the website to site/dist. Needs Blood, and Clang with wasm-ld.
+set -eu
+cd "$(dirname "$0")/.."
+rm -rf site/dist
+mkdir -p site/dist/assets
+blood build viewer.start --emit cdylib --target wasm32-unknown-unknown --release --opt=3 -o site/dist/assets/viewer.wasm
+cp -R site/ld.css site/site.css site/*.js site/fonts site/dist/assets/
+# These keep their names, because messages and bookmarks hold on to them.
+cp site/preview/*.png site/preview/preview.mp4 site/dist/
+rm site/dist/words.png
+# Proves to IndexNow that the site is ours. CI tells it when there's a new version.
+cp site/5b0c7f1e94d24a6c8e3f7a92d1b6480c.txt site/sitemap.xml site/dist/
+blood run site.main
+# Name the folder after what's in it, so that browsers never mix files from two versions.
+version=$(cat site/dist/assets/*.* | cksum | cut -d' ' -f1)
+mv site/dist/assets "site/dist/$version"
+for page in site/dist/index.html site/dist/docs/index.html; do
+  sed "s/{assets}/$version/g" "$page" > "$page.new"
+  mv "$page.new" "$page"
+done
+chmod -R u=rwX,go=rX site/dist

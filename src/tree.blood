@@ -1,0 +1,404 @@
+/// The node layout, and building and refitting the tree. Splits use the surface area heuristic with bins:
+/// Wald, On fast Construction of SAH-based Bounding Volume Hierarchies, 2007.
+namespace bloodvh
+
+// Stop splitting at this many triangles, or when splitting would cost more than it saves.
+priv const LEAF: u64 = 4
+priv const BINS: u64 = 16
+// Past this depth, splits halve the triangles, so 2^32 of them still fit in `Stack`.
+priv const DEEP: u64 = 30
+
+@repr(C)
+@derive(Copy)
+priv struct Node {
+    priv lo: math.Vec3
+    // Leaf: its first slot. Branch: its left child; the right child comes next.
+    priv first: u32
+    priv hi: math.Vec3
+    // Slots in a leaf; 0 marks a branch.
+    priv count: u32
+}
+
+@inline(always)
+priv fn first_of(n: Node) -> u64 { n.first.to_u64() }
+
+@inline(always)
+priv fn end_of(n: Node) -> u64 { n.first.to_u64() + n.count.to_u64() }
+
+@inline(always)
+priv fn box_of(n: Node) -> math.Aabb { math.Aabb.new(n.lo, n.hi) }
+
+// Refuses bad buffers before anything is read from them.
+priv fn inspect(positions: [math.Vec3], indices: [u32]) -> u32 fails { Error } {
+    if indices.len() % 3 != 0 { fail .IncompleteTriangle }
+    if indices.len() / 3 > std.u32.MAX.to_u64() { fail .TooManyTriangles }
+    for at in 0..indices.len() {
+        if indices[at].to_u64() >= positions.len() { fail .IndexOutOfRange { at } }
+    }
+    (indices.len() / 3).to_u32()
+}
+
+@inline(always)
+priv fn corners(positions: [math.Vec3], indices: [u32], triangle: u32) -> Triangle {
+    let at = triangle.to_u64() * 3
+    Triangle { a: positions[indices[at].to_u64()], b: positions[indices[at + 1].to_u64()], c: positions[indices[at + 2].to_u64()] }
+}
+
+// One SIMD-aligned box during tree building; its caller number lives in a parallel `ids` array.
+@derive(Copy)
+priv struct Box4 { priv lo: simd<f32, 4>, priv hi: simd<f32, 4> }
+
+priv struct Split {
+    priv axis: u64
+    priv bin: u64
+    priv cost: f32
+    priv left_lo: simd<f32, 4>
+    priv left_hi: simd<f32, 4>
+    priv right_lo: simd<f32, 4>
+    priv right_hi: simd<f32, 4>
+}
+
+@derive(Copy)
+priv struct Job {
+    priv node: u64 = 0
+    priv first: u64 = 0
+    priv count: u64 = 0
+    priv depth: u64 = 0
+}
+
+priv struct Cut {
+    priv left: u64
+    priv left_box: Box4
+    priv left_spread: Box4
+    priv right_box: Box4
+    priv right_spread: Box4
+}
+
+@inline(always)
+priv fn node_of(lo: simd<f32, 4>, hi: simd<f32, 4>, first: u32, count: u32) -> Node {
+    let a = std.simd.f32x4.to_array(lo)
+    let b = std.simd.f32x4.to_array(hi)
+    Node { lo: math.Vec3.new(a[0], a[1], a[2]), first, hi: math.Vec3.new(b[0], b[1], b[2]), count }
+}
+
+// Decides the tree's shape: its nodes, and which box goes in each slot.
+priv fn plan(boxes: [math.Aabb]) -> (Vec<Node>, Vec<u32>) {
+    if boxes.is_empty() { return ([], []) }
+    let items: Vec<Box4> = Vec.with_capacity(boxes.len())
+    let ids: Vec<u32> = Vec.with_capacity(boxes.len())
+    for i in 0..boxes.len() {
+        items.push(Box4 { lo: v4(boxes[i].min), hi: v4(boxes[i].max) })
+        ids.push(i.to_u32())
+    }
+    let nodes = plan_boxes(mut items, mut ids)
+    (nodes, ids)
+}
+
+priv fn bounds_of(boxes: [Box4]) -> (Box4, Box4) {
+    let inf = std.simd.f32x4.splat(std.f32.INFINITY)
+    let neg_inf = std.simd.f32x4.splat(std.f32.NEG_INFINITY)
+    let b_lo = inf
+    let b_hi = neg_inf
+    let s_lo = inf
+    let s_hi = neg_inf
+    for item in boxes {
+        let sum = item.lo + item.hi
+        b_lo = std.simd.f32x4.min(item.lo, b_lo)
+        b_hi = std.simd.f32x4.max(item.hi, b_hi)
+        s_lo = std.simd.f32x4.min(sum, s_lo)
+        s_hi = std.simd.f32x4.max(sum, s_hi)
+    }
+    (Box4 { lo: b_lo, hi: b_hi }, Box4 { lo: s_lo, hi: s_hi })
+}
+
+priv fn plan_boxes(mut boxes: Vec<Box4>, mut ids: Vec<u32>) -> Vec<Node> {
+    let nodes: Vec<Node> = Vec.with_capacity(boxes.len())
+    if boxes.is_empty() { return nodes }
+    let _ = boxes.len().to_u32()
+    let (root_box, root_spread) = bounds_of(boxes.view_of())
+    if boxes.len() <= LEAF {
+        nodes.push(node_of(root_box.lo, root_box.hi, 0u32, boxes.len().to_u32()))
+        return nodes
+    }
+    nodes.push(node_of(root_box.lo, root_box.hi, 0u32, 0u32))
+    let empty_box = Box4 { lo: std.simd.f32x4.splat(std.f32.INFINITY), hi: std.simd.f32x4.splat(std.f32.NEG_INFINITY) }
+    let jobs: [Job; 64] = [Job {}; 64]
+    let job_boxes: [Box4; 64] = [empty_box; 64]
+    let job_spreads: [Box4; 64] = [empty_box; 64]
+    jobs[0] = Job { node: 0, first: 0, count: boxes.len(), depth: 0 }
+    job_boxes[0] = root_box
+    job_spreads[0] = root_spread
+    let top: u64 = 1
+    while top > 0 {
+        top -= 1
+        let job = jobs[top]
+        let box = job_boxes[top]
+        let spread = job_spreads[top]
+        let cut = divide(mut boxes, mut ids, job, box, spread)
+        if cut.left == 0 {
+            nodes[job.node] = node_of(box.lo, box.hi, job.first.to_u32(), job.count.to_u32())
+            continue
+        }
+        let child = nodes.len()
+        nodes[job.node] = node_of(box.lo, box.hi, child.to_u32(), 0u32)
+        let right_first = job.first + cut.left
+        let right_count = job.count - cut.left
+        if cut.left <= LEAF {
+            nodes.push(node_of(cut.left_box.lo, cut.left_box.hi, job.first.to_u32(), cut.left.to_u32()))
+        } else {
+            nodes.push(node_of(cut.left_box.lo, cut.left_box.hi, 0u32, 0u32))
+        }
+        if right_count <= LEAF {
+            nodes.push(node_of(cut.right_box.lo, cut.right_box.hi, right_first.to_u32(), right_count.to_u32()))
+        } else {
+            nodes.push(node_of(cut.right_box.lo, cut.right_box.hi, 0u32, 0u32))
+        }
+        if right_count > LEAF {
+            jobs[top] = Job { node: child + 1, first: right_first, count: right_count, depth: job.depth + 1 }
+            job_boxes[top] = cut.right_box
+            job_spreads[top] = cut.right_spread
+            top += 1
+        }
+        if cut.left > LEAF {
+            jobs[top] = Job { node: child, first: job.first, count: cut.left, depth: job.depth + 1 }
+            job_boxes[top] = cut.left_box
+            job_spreads[top] = cut.left_spread
+            top += 1
+        }
+    }
+    nodes
+}
+
+// Reorders the job's boxes into two groups and returns the first group's size and child boxes, or
+// `left == 0` to stop.
+priv fn divide(mut boxes: Vec<Box4>, mut ids: Vec<u32>, job: Job, box: Box4, spread: Box4) -> Cut {
+    if job.depth < DEEP {
+        let split = best_split(boxes.view_of(), job, spread)
+        // One triangle test costs about as much as one box test.
+        if split.cost < std.f32.INFINITY {
+            let box_area = area4(box.lo, box.hi)
+            let keep = job.count.to_f32() * box_area
+            if job.count <= LEAF * 4 && split.cost + box_area >= keep {
+                return Cut { left: 0, left_box: box, left_spread: box, right_box: box, right_spread: box }
+            }
+            let smin = std.simd.f32x4.to_array(spread.lo)
+            let smax = std.simd.f32x4.to_array(spread.hi)
+            let low = smin[split.axis]
+            let scale = BINS.to_f32() / (smax[split.axis] - low)
+            let cut = (split.bin + 1).to_f32()
+            let end = job.first + job.count
+            let sub_b = boxes.slice_mut(job.first, end)
+            let sub_i = ids.slice_mut(job.first, end)
+            let (left, left_spread, right_spread) = if split.axis == 0 {
+                partition_axis(mut sub_b, mut sub_i, 0, low, scale, cut)
+            } else if split.axis == 1 {
+                partition_axis(mut sub_b, mut sub_i, 1, low, scale, cut)
+            } else {
+                partition_axis(mut sub_b, mut sub_i, 2, low, scale, cut)
+            }
+            return Cut {
+                left
+                left_box: Box4 { lo: split.left_lo, hi: split.left_hi }
+                left_spread
+                right_box: Box4 { lo: split.right_lo, hi: split.right_hi }
+                right_spread
+            }
+        }
+    }
+    // Every middle is in the same place, or the tree is too deep: halve by count.
+    let left = job.count / 2
+    let mid = job.first + left
+    let view = boxes.view_of()
+    let (left_box, left_spread) = bounds_of(view[job.first..mid])
+    let (right_box, right_spread) = bounds_of(view[mid..job.first + job.count])
+    Cut { left, left_box, left_spread, right_box, right_spread }
+}
+
+@inline(always)
+priv fn partition_axis(mut sub_b: [Box4], mut sub_i: [u32], axis: u64, low: f32, scale: f32, cut: f32) -> (u64, Box4, Box4) {
+    let inf = std.simd.f32x4.splat(std.f32.INFINITY)
+    let neg_inf = std.simd.f32x4.splat(std.f32.NEG_INFINITY)
+    let l_lo = inf
+    let l_hi = neg_inf
+    let r_lo = inf
+    let r_hi = neg_inf
+    let i: u64 = 0
+    let j = sub_b.len()
+    loop {
+        while i < j {
+            let b = sub_b[i]
+            let m = b.lo + b.hi
+            if (std.simd.f32x4.lane(m, axis) - low) * scale >= cut { break }
+            l_lo = std.simd.f32x4.min(m, l_lo)
+            l_hi = std.simd.f32x4.max(m, l_hi)
+            i += 1
+        }
+        while i < j {
+            let b = sub_b[j - 1]
+            let m = b.lo + b.hi
+            if !((std.simd.f32x4.lane(m, axis) - low) * scale >= cut) { break }
+            r_lo = std.simd.f32x4.min(m, r_lo)
+            r_hi = std.simd.f32x4.max(m, r_hi)
+            j -= 1
+        }
+        if i >= j { break }
+        j -= 1
+        let a = sub_b[i]
+        let c = sub_b[j]
+        let ma = a.lo + a.hi
+        let mc = c.lo + c.hi
+        r_lo = std.simd.f32x4.min(ma, r_lo)
+        r_hi = std.simd.f32x4.max(ma, r_hi)
+        l_lo = std.simd.f32x4.min(mc, l_lo)
+        l_hi = std.simd.f32x4.max(mc, l_hi)
+        sub_b[i] = c
+        sub_b[j] = a
+        let id = sub_i[i]
+        sub_i[i] = sub_i[j]
+        sub_i[j] = id
+        i += 1
+    }
+    (i, Box4 { lo: l_lo, hi: l_hi }, Box4 { lo: r_lo, hi: r_hi })
+}
+
+// Tries cutting each axis at evenly spaced planes. Cost is triangles times surface area, which
+// is how likely a ray is to have to test them (the "surface area heuristic").
+@inline(never)
+priv fn best_split(boxes: [Box4], job: Job, spread: Box4) -> Split {
+    let inf = std.simd.f32x4.splat(std.f32.INFINITY)
+    let neg_inf = std.simd.f32x4.splat(std.f32.NEG_INFINITY)
+    let size4 = spread.hi - spread.lo
+    let bins4 = std.simd.f32x4.splat(BINS.to_f32())
+    let scale4 = bins4 / size4
+    let bin_lo: [simd<f32, 4>; 48] = [inf; 48]
+    let bin_hi: [simd<f32, 4>; 48] = [neg_inf; 48]
+    let bin_n: [u32; 48] = [0u32; 48]
+    let low4 = spread.lo
+    let zero4 = std.simd.f32x4.splat(0.0)
+    let max_bin4 = std.simd.f32x4.splat(15.0)
+    let sub = boxes[job.first..job.first + job.count]
+    for item in sub {
+        let mid = item.lo + item.hi
+        let c = std.simd.f32x4.min(std.simd.f32x4.max((mid - low4) * scale4, zero4), max_bin4)
+        let idx = std.simd.f32x4.to_array(c)
+        let bx = (idx[0].to_i32() & 15i32).to_u64()
+        let by = 16u64 + (idx[1].to_i32() & 15i32).to_u64()
+        let bz = 32u64 + (idx[2].to_i32() & 15i32).to_u64()
+        bin_lo[bx] = std.simd.f32x4.min(item.lo, bin_lo[bx])
+        bin_hi[bx] = std.simd.f32x4.max(item.hi, bin_hi[bx])
+        // Safe: total items in a tree is at most u32.MAX.
+        bin_n[bx] = bin_n[bx].wrapping_add(1u32)
+        bin_lo[by] = std.simd.f32x4.min(item.lo, bin_lo[by])
+        bin_hi[by] = std.simd.f32x4.max(item.hi, bin_hi[by])
+        bin_n[by] = bin_n[by].wrapping_add(1u32)
+        bin_lo[bz] = std.simd.f32x4.min(item.lo, bin_lo[bz])
+        bin_hi[bz] = std.simd.f32x4.max(item.hi, bin_hi[bz])
+        bin_n[bz] = bin_n[bz].wrapping_add(1u32)
+    }
+    let best_axis: u64 = 0
+    let best_bin: u64 = 0
+    let best_cost = std.f32.INFINITY
+    let size_a = std.simd.f32x4.to_array(size4)
+    let scale_a = std.simd.f32x4.to_array(scale4)
+    let total = job.count.to_u32()
+    let right_cost: [f32; 16] = [0.0f32; 16]
+    for axis in 0..3 {
+        let width = size_a[axis]
+        if !(width > 0.0) || !std.f32.is_finite(width) || !std.f32.is_finite(scale_a[axis]) { continue }
+        let row = axis * BINS
+        let r_lo = inf
+        let r_hi = neg_inf
+        let r_n = 0u32
+        for back in 1..BINS {
+            let b = BINS - back
+            let at = row + b
+            r_lo = std.simd.f32x4.min(bin_lo[at], r_lo)
+            r_hi = std.simd.f32x4.max(bin_hi[at], r_hi)
+            // Safe: bin counts sum to job.count <= u32.MAX.
+            r_n = r_n.wrapping_add(bin_n[at])
+            right_cost[b] = r_n.to_f32() * area4(r_lo, r_hi)
+        }
+        let l_lo = inf
+        let l_hi = neg_inf
+        let l_n = 0u32
+        for b in 0..BINS - 1 {
+            let at = row + b
+            l_lo = std.simd.f32x4.min(bin_lo[at], l_lo)
+            l_hi = std.simd.f32x4.max(bin_hi[at], l_hi)
+            // Safe: bin counts sum to job.count <= u32.MAX.
+            l_n = l_n.wrapping_add(bin_n[at])
+            if l_n == 0u32 || l_n == total { continue }
+            let cost = l_n.to_f32() * area4(l_lo, l_hi) + right_cost[b + 1]
+            if cost < best_cost {
+                best_axis = axis
+                best_bin = b
+                best_cost = cost
+            }
+        }
+    }
+    let left_lo = inf
+    let left_hi = neg_inf
+    let right_lo = inf
+    let right_hi = neg_inf
+    if best_cost < std.f32.INFINITY {
+        let row = best_axis * BINS
+        for b in 0..=best_bin {
+            left_lo = std.simd.f32x4.min(bin_lo[row + b], left_lo)
+            left_hi = std.simd.f32x4.max(bin_hi[row + b], left_hi)
+        }
+        for b in best_bin + 1..BINS {
+            right_lo = std.simd.f32x4.min(bin_lo[row + b], right_lo)
+            right_hi = std.simd.f32x4.max(bin_hi[row + b], right_hi)
+        }
+    }
+    Split { axis: best_axis, bin: best_bin, cost: best_cost, left_lo, left_hi, right_lo, right_hi }
+}
+
+@inline(always)
+priv fn v4(v: math.Vec3) -> simd<f32, 4> { std.simd.f32x4.from_array([v.x, v.y, v.z, 0.0]) }
+
+@inline(always)
+priv fn area4(lo: simd<f32, 4>, hi: simd<f32, 4>) -> f32 {
+    let d = std.simd.f32x4.to_array(hi - lo)
+    if d[0] >= 0.0 { d[0] * d[1] + d[1] * d[2] + d[2] * d[0] } else { 0.0 }
+}
+
+// `EMPTY` joins to nothing: its infinities lose every comparison.
+@inline(always)
+priv fn join(a: math.Aabb, b: math.Aabb) -> math.Aabb { math.Aabb.new(lesser(a.min, b.min), greater(a.max, b.max)) }
+
+@inline(always)
+priv fn lesser(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(if b.x < a.x { b.x } else { a.x }, if b.y < a.y { b.y } else { a.y }, if b.z < a.z { b.z } else { a.z })
+}
+
+@inline(always)
+priv fn greater(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(if b.x > a.x { b.x } else { a.x }, if b.y > a.y { b.y } else { a.y }, if b.z > a.z { b.z } else { a.z })
+}
+
+// Half the surface area; only ratios matter.
+@inline(always)
+priv fn area(b: math.Aabb) -> f32 {
+    let d = b.max.sub(b.min)
+    if d.x >= 0.0 { d.x * d.y + d.y * d.z + d.z * d.x } else { 0.0 }
+}
+
+// Children come after their parents, so walking backwards sees them first. `leaf` gives the box
+// of what's in a slot.
+@inline(always)
+priv fn refit_nodes(mut nodes: Vec<Node>, leaf: u64 -> math.Aabb) {
+    for back in 1..=nodes.len() {
+        let at = nodes.len() - back
+        let node = nodes[at]
+        let box = math.Aabb.EMPTY
+        if node.count > 0 {
+            for slot in first_of(node)..end_of(node) { box = join(box, leaf(slot)) }
+        } else {
+            let left = node.first.to_u64()
+            box = join(box_of(nodes[left]), box_of(nodes[left + 1]))
+        }
+        nodes[at].lo = box.min
+        nodes[at].hi = box.max
+    }
+}

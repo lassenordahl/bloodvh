@@ -1,0 +1,12 @@
+[package]
+name = "bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+parry3d = "=0.31.1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

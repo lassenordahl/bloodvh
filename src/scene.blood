@@ -1,0 +1,192 @@
+/// A tree over mesh instances.
+namespace bloodvh
+
+/// A mesh with a transform.
+@derive(Eq, Copy)
+pub struct Instance {
+    /// Index of the mesh in the list passed to `Scene.build`.
+    pub mesh: u32
+    /// Transforms local coordinates to world coordinates. Rotation, non-uniform scale and mirroring
+    /// are allowed. Mirroring does not swap a triangle's front and back.
+    pub to_world: math.Transform = math.Transform.IDENTITY
+}
+
+/// Meshes and their instances. Each mesh is stored once.
+pub struct Scene {
+    priv meshes: Vec<Bvh>
+    priv placed: Vec<Placed>
+    priv tree: BoxBvh
+}
+
+// Mirroring runs a triangle's corners the other way round, so its normal has to be turned back.
+priv struct Placed { priv mesh: u64, priv to_world: math.Transform, priv to_mesh: math.Transform, priv mirrored: bool }
+
+/// A ray hit in the scene. `hit.t` and `hit.normal` are in world space.
+@derive(Eq, Copy)
+pub struct SceneHit { pub instance: u32, pub hit: Hit }
+
+/// The closest point in the scene, in world space.
+@derive(Eq, Copy)
+pub struct SceneClosest { pub instance: u32, pub closest: Closest }
+
+/// Builds a scene. Results refer to an instance by its index in `instances`.
+///
+/// ```blood
+/// let scene = bloodvh.Scene.build([tree, rock], [
+///     bloodvh.Instance { mesh: 0 },
+///     bloodvh.Instance { mesh: 1, to_world: math.Transform.from_translation(there) },
+/// ])?
+/// if scene.raycast(ray) is .Some(found) { select(found.instance) }
+/// ```
+pub fn Scene.build(move meshes: Vec<Bvh>, instances: [Instance]) -> Scene fails { Error } {
+    let placed = place_all(meshes, instances)?
+    let tree = BoxBvh.build(world_boxes(meshes, placed))
+    Scene { meshes, placed, tree }
+}
+
+/// Replaces the instances and rebuilds the tree over them. The meshes' own trees are kept, so this is
+/// cheap enough to call every frame. If it fails, the scene is unchanged.
+pub fn Scene.set_instances(mut scene: Scene, instances: [Instance]) fails { Error } {
+    let placed = place_all(scene.meshes, instances)?
+    scene.tree = BoxBvh.build(world_boxes(scene.meshes, placed))
+    scene.placed = move placed
+}
+
+/// `Bvh.refit` for one mesh of the scene. Affects all of its instances.
+pub fn Scene.refit_mesh(mut scene: Scene, mesh: u32, positions: [math.Vec3], indices: [u32]) fails { Error } {
+    if mesh.to_u64() >= scene.meshes.len() { fail .NoSuchMesh { at: mesh.to_u64() } }
+    scene.meshes[mesh.to_u64()].refit(positions, indices)?
+    scene.tree.refit(world_boxes(scene.meshes, scene.placed))?
+}
+
+/// A bounding box of the scene. It can be slightly larger than the tightest one.
+pub fn Scene.bounds(scene: Scene) -> math.Aabb { scene.tree.bounds() }
+
+/// The number of instances.
+pub fn Scene.instance_count(scene: Scene) -> u32 { scene.placed.len().to_u32() }
+
+/// The nearest ray hit in the scene, or `.None`. Ties go to the lowest instance index, then the lowest
+/// triangle index. Otherwise the same as `Bvh.raycast`.
+pub fn Scene.raycast(scene: Scene, ray: math.Ray, options: RayOptions = RayOptions {}) -> Option<SceneHit> {
+    let best: Option<SceneHit> = .None
+    let _ = scene.tree.raycast(ray, options.max_t) { id, max_t =>
+        let place = scene.placed[id.to_u64()]
+        let found = scene.meshes[place.mesh].raycast(ray_in_mesh(ray, place), RayOptions { max_t, ..options })
+        if found is .Some(hit) {
+            let first = if best is .Some(b) { hit.t < b.hit.t || id < b.instance } else { true }
+            if first { best = .Some(SceneHit { instance: id, hit: hit_in_world(hit, place) }) }
+            .Some(hit.t)
+        } else { .None }
+    }
+    best
+}
+
+/// Whether a ray hits anything in the scene. Faster than `raycast`.
+pub fn Scene.occluded(scene: Scene, ray: math.Ray, options: RayOptions = RayOptions {}) -> bool {
+    if !can_hit(ray) { return false }
+    let found = false
+    walk_ray(scene.tree.nodes, slabs_of(ray, options.min_t), options.max_t) { slot, mut limit =>
+        let place = scene.placed[scene.tree.ids[slot].to_u64()]
+        if limit >= 0.0 && scene.meshes[place.mesh].occluded(ray_in_mesh(ray, place), RayOptions { max_t: limit, ..options }) {
+            found = true
+            limit = -1.0
+        }
+    }
+    found
+}
+
+/// The point in the scene closest to `point`, or `.None` if nothing is within `max_distance`.
+/// Distances are in world space, also for scaled meshes. Ties go to the lowest instance index.
+pub fn Scene.closest_point(scene: Scene, point: math.Vec3, max_distance: f32 = std.f32.INFINITY) -> Option<SceneClosest> {
+    if !point.is_finite() || !(max_distance >= 0.0) { return .None }
+    let best: Option<SceneClosest> = .None
+    let _ = scene.tree.nearest_by({ box => gap(box, point) }, max_distance) { id =>
+        let place = scene.placed[id.to_u64()]
+        let reach = if best is .Some(b) { b.closest.distance } else { max_distance }
+        let found = closest_placed(scene.meshes[place.mesh], place.to_world, point, reach)
+        if found is .Some(c) {
+            let first = if best is .Some(b) { c.distance < b.closest.distance || id < b.instance } else { true }
+            if first {
+                let normal = if place.mirrored { c.normal.neg() } else { c.normal }
+                best = .Some(SceneClosest { instance: id, closest: Closest { normal, ..c } })
+            }
+            c.distance
+        } else { std.f32.NAN }
+    }
+    best
+}
+
+/// Calls `f` with the closest point of every triangle that touches the sphere, and its instance,
+/// until it returns `.Stop`.
+pub fn Scene.for_each_in_sphere(scene: Scene, center: math.Vec3, radius: f32, f: SceneClosest -> Next fails E) fails E {
+    if !center.is_finite() || !(radius >= 0.0) { return }
+    let reach = radius.to_f64() * radius.to_f64()
+    walk(scene.tree.nodes, { box => gap_sq(box, center) <= reach }) { at =>
+        let instance = scene.tree.ids[at]
+        let place = scene.placed[instance.to_u64()]
+        let next = Next.Continue
+        walk(scene.meshes[place.mesh].nodes, { box => gap_sq(placed_box(box, place.to_world), center) <= reach }) { slot =>
+            let tri = moved(scene.meshes[place.mesh].tris[slot], place.to_world)
+            let near = nearest_on(tri, center)
+            if near.distance_sq <= reach {
+                let c = closest_of(near, tri, scene.meshes[place.mesh].ids[slot])
+                let normal = if place.mirrored { c.normal.neg() } else { c.normal }
+                next = f(SceneClosest { instance, closest: Closest { normal, ..c } })?
+            }
+            next
+        }
+        next
+    }
+}
+
+priv fn place_all(meshes: [Bvh], instances: [Instance]) -> Vec<Placed> fails { Error } {
+    let out: Vec<Placed> = Vec.with_capacity(instances.len())
+    if instances.len() > std.u32.MAX.to_u64() { fail .TooManyTriangles }
+    for at in 0..instances.len() {
+        let one = instances[at]
+        if one.mesh.to_u64() >= meshes.len() { fail .NoSuchMesh { at } }
+        let .Some(to_mesh) = one.to_world.try_inverse() else { fail .BadTransform { at } }
+        let turn = one.to_world.x_axis.cross(one.to_world.y_axis).dot(one.to_world.z_axis)
+        out.push(Placed { mesh: one.mesh.to_u64(), to_world: one.to_world, to_mesh, mirrored: turn < 0.0 })
+    }
+    out
+}
+
+priv fn world_boxes(meshes: [Bvh], placed: [Placed]) -> Vec<math.Aabb> {
+    [world_box(meshes[p.mesh].bounds(), p.to_world) for p in placed]
+}
+
+priv fn world_box(box: math.Aabb, to_world: math.Transform) -> math.Aabb {
+    if box.is_empty() { box } else { placed_box(box, to_world) }
+}
+
+// The same ray, so `t` is the same in both.
+@inline(always)
+priv fn ray_in_mesh(ray: math.Ray, place: Placed) -> math.Ray {
+    math.Ray.new(place.to_mesh.transform_point3(ray.origin), place.to_mesh.transform_vector3(ray.dir))
+}
+
+priv fn hit_in_world(hit: Hit, place: Placed) -> Hit {
+    // Normals turn by the inverse, read the other way round. The front stays the front, even when
+    // the mesh is mirrored.
+    let m = place.to_mesh
+    let n = math.Vec3.new(m.x_axis.dot(hit.normal), m.y_axis.dot(hit.normal), m.z_axis.dot(hit.normal)).normalize_or_zero()
+    Hit { normal: n, ..hit }
+}
+
+priv fn gap(box: math.Aabb, point: math.Vec3) -> f32 { gap_sq(box, point).sqrt().to_f32() / SLACK }
+
+// Measures in the world, since stretching changes which point is closest.
+priv fn closest_placed(bvh: Bvh, to_world: math.Transform, point: math.Vec3, reach: f32) -> Option<Closest> {
+    let best: Option<Closest> = .None
+    walk_near(bvh.nodes, reach.to_f64() * reach.to_f64(), { box => gap_sq(placed_box(box, to_world), point) }) { slot, mut limit =>
+        let tri = moved(bvh.tris[slot], to_world)
+        let near = nearest_on(tri, point)
+        let first = if best is .Some(b) { bvh.ids[slot] < b.triangle } else { true }
+        if near.distance_sq < limit || (near.distance_sq == limit && first) {
+            limit = near.distance_sq
+            best = .Some(closest_of(near, tri, bvh.ids[slot]))
+        }
+    }
+    best
+}

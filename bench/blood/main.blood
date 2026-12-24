@@ -1,0 +1,67 @@
+/// Times BloodVH on the files `bench/data.mjs` writes. Run it from the repository's root.
+namespace bench
+
+priv fn floats(name: str) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError } {
+    [std.f32.from_bits(bits) for bits in words(name)?]
+}
+
+priv fn words(name: str) -> Vec<u32> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.sys.Fs.read("bench/data/$name")?
+    [std.bytes.load_u32_le(raw, i * 4) for i in 0..raw.len() / 4]
+}
+
+priv fn vector(v: [f32], at: u64) -> math.Vec3 { math.Vec3.new(v[at], v[at + 1], v[at + 2]) }
+
+priv fn report(what: str, ns: u64, check: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ms = (ns / 10000).to_f64() / 100.0
+    std.sys.Stdio.write_out("{\"library\":\"bloodvh\",\"what\":\"$what\",\"ms\":$ms,\"check\":$check}\n")?
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, bloodvh.Error } {
+    let raw = floats("positions.f32")?
+    let positions = [vector(raw, i * 3) for i in 0..raw.len() / 3]
+    let indices = words("indices.u32")?
+    let rays = floats("rays.f32")?
+    let points = floats("points.f32")?
+
+    let bvh = bloodvh.Bvh.build(positions, indices)?
+    let best = std.u64.MAX
+    for _ in 0..5 {
+        let t = std.time.Timer.start()
+        bvh = bloodvh.Bvh.build(positions, indices)?
+        best = std.num.min(best, t.elapsed_ns())
+    }
+    report("build", best, "${bvh.triangle_count()}")?
+
+    best = std.u64.MAX
+    for _ in 0..5 {
+        let t = std.time.Timer.start()
+        bvh.refit(positions, indices)?
+        best = std.num.min(best, t.elapsed_ns())
+    }
+    report("refit", best, "${bvh.triangle_count()}")?
+
+    best = std.u64.MAX
+    let hits: u64 = 0
+    for _ in 0..5 {
+        hits = 0
+        let t = std.time.Timer.start()
+        for i in 0..rays.len() / 6 {
+            if bvh.raycast(math.Ray.new(vector(rays, i * 6), vector(rays, i * 6 + 3))).is_some() { hits += 1 }
+        }
+        best = std.num.min(best, t.elapsed_ns())
+    }
+    report("raycast", best, "$hits")?
+
+    best = std.u64.MAX
+    let total: f64 = 0.0
+    for _ in 0..3 {
+        total = 0.0
+        let t = std.time.Timer.start()
+        for i in 0..points.len() / 3 {
+            if bvh.closest_point(vector(points, i * 3)) is .Some(c) { total += c.distance.to_f64() }
+        }
+        best = std.num.min(best, t.elapsed_ns())
+    }
+    report("closest_point", best, "$total")?
+}

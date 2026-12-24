@@ -1,0 +1,9 @@
+/// The example on the site: a picture drawn by casting rays through BloodVH.
+Package {
+    name: "viewer"
+    src: "."
+    entry: "viewer.start"
+    deps: [Dep { name: "bloodvh", caps: [] }, Dep { name: "math", source: .Blood, caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["view_*"] }
+}

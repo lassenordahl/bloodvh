@@ -1,0 +1,22 @@
+# bloodvh
+
+> A bounding volume hierarchy (BVH) library for the Blood language (blood-lang.org): raycasts, closest points and collision tests for triangle meshes.
+
+Use it when Blood code needs mouse picking, line of sight, collision or overlap tests, the closest point on a mesh, CPU ray tracing, or broad-phase collision detection between many objects. It is written in Blood and needs no capabilities or FFI. Queries don't allocate.
+
+It does not include collision response, GPU queries, mesh cutting or file loading.
+
+{install}
+`blood map --sig 'bloodvh.*'` lists the API. `blood show --docs bloodvh.Bvh.raycast` prints the docs of one function.
+
+## Docs
+
+- [Guide and API reference](https://lassenordahl.github.io/bloodvh/docs/index.md): one Markdown file, with examples
+- [Picking example](https://raw.githubusercontent.com/lassenordahl/bloodvh/main/examples/pick/main.blood): builds a tree, casts a ray, finds the closest point
+- [Scene example](https://raw.githubusercontent.com/lassenordahl/bloodvh/main/examples/yard/main.blood): mouse picking and a bouncing ball
+- [Changelog](https://raw.githubusercontent.com/lassenordahl/bloodvh/main/CHANGELOG.md)
+- [Source](https://github.com/lassenordahl/bloodvh)
+
+## Related
+
+- [blood-earcut](https://lassenordahl.github.io/blood-earcut/llms.txt): a port of Mapbox's earcut: triangulates polygons in 2D and 3D, and extrudes them into meshes

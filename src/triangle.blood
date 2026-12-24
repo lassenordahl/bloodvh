@@ -1,0 +1,312 @@
+/// Tests on a single triangle. Computed in `f64`, for precision far from the origin.
+namespace bloodvh
+
+/// A triangle. Its vertices are counterclockwise seen from the front.
+///
+/// These are the tests that the tree uses. They can be used in `Bvh.search` or on their own.
+@repr(C)
+@derive(Eq, Copy)
+pub struct Triangle { pub a: math.Vec3, pub b: math.Vec3, pub c: math.Vec3 }
+
+pub fn Triangle.new(a: math.Vec3, b: math.Vec3, c: math.Vec3) -> Triangle { Triangle { a, b, c } }
+
+/// The triangle's bounding box.
+pub fn Triangle.bounds(tri: Triangle) -> math.Aabb { hull(tri) }
+
+/// The unit normal of the front side, or zero if the triangle has no area.
+pub fn Triangle.normal(tri: Triangle) -> math.Vec3 { normal_of(tri) }
+
+/// The ray hit on the triangle, including its edges. `Hit.triangle` is 0.
+pub fn Triangle.raycast(tri: Triangle, ray: math.Ray, options: RayOptions = RayOptions {}) -> Option<Hit> {
+    if !ray.is_finite() { return .None }
+    let .Some(met) = meet(ray, tri, 0) else { return .None }
+    if allows(options, met) && met.t <= options.max_t { .Some(hit_of(met, tri, 0)) } else { .None }
+}
+
+/// The point on the triangle closest to `point`. `Closest.triangle` is 0.
+pub fn Triangle.closest_point(tri: Triangle, point: math.Vec3) -> Closest { closest_of(nearest_on(tri, point), tri, 0) }
+
+/// The closest points between a triangle and the segment from `from` to `to`.
+/// A capsule touches the triangle when `distance` is at most its radius.
+pub fn Triangle.closest_to_segment(tri: Triangle, from: math.Vec3, to: math.Vec3) -> SegmentClosest {
+    let ray = math.Ray.new(from, to.sub(from))
+    if meet(ray, tri, 0) is .Some(met) && met.t <= 1.0 {
+        let point = ray.at(met.t)
+        return SegmentClosest { point, on_segment: point, distance: 0.0 }
+    }
+    let first = nearest_on(tri, from)
+    let last = nearest_on(tri, to)
+    let best = SegmentClosest { point: first.point, on_segment: from, distance: first.distance_sq.sqrt().to_f32() }
+    let other = last.distance_sq.sqrt().to_f32()
+    if other < best.distance { best = SegmentClosest { point: last.point, on_segment: to, distance: other } }
+    for edge in [(tri.a, tri.b), (tri.b, tri.c), (tri.c, tri.a)] {
+        let (p, q) = edge
+        let pair = math.closest_seg_seg(p, q, from, to)
+        let gap = wide(pair.point_a).sub(wide(pair.point_b))
+        let distance = gap.dot(gap).sqrt().to_f32()
+        if distance < best.distance { best = SegmentClosest { point: pair.point_a, on_segment: pair.point_b, distance } }
+    }
+    best
+}
+
+/// The closest points between a triangle and a segment.
+@derive(Eq, Copy)
+pub struct SegmentClosest {
+    /// The point on the triangle.
+    pub point: math.Vec3
+    pub on_segment: math.Vec3
+    pub distance: f32
+}
+
+/// Whether the triangle overlaps or touches the sphere.
+pub fn Triangle.touches_sphere(tri: Triangle, center: math.Vec3, radius: f32) -> bool {
+    radius >= 0.0 && nearest_on(tri, center).distance_sq <= radius.to_f64() * radius.to_f64()
+}
+
+/// Whether the triangle overlaps or touches the box. Uses the separating axis test: Akenine-Möller, Fast
+/// 3D Triangle-Box Overlap Testing, 2001.
+pub fn Triangle.touches_box(tri: Triangle, box: math.Aabb) -> bool {
+    if !hull(tri).intersects(box) { return false }
+    let corner = wide(box.min)
+    let size = wide(box.max).sub(corner)
+    let a = wide(tri.a).sub(corner)
+    let b = wide(tri.b).sub(corner)
+    let c = wide(tri.c).sub(corner)
+    let ab = b.sub(a)
+    let bc = c.sub(b)
+    let ca = a.sub(c)
+    if box_parts(ab.cross(bc), size, a, b, c) { return false }
+    for edge in [ab, bc, ca] {
+        if box_parts(Vec3d { x: 0.0, y: -edge.z, z: edge.y }, size, a, b, c) { return false }
+        if box_parts(Vec3d { x: edge.z, y: 0.0, z: -edge.x }, size, a, b, c) { return false }
+        if box_parts(Vec3d { x: -edge.y, y: edge.x, z: 0.0 }, size, a, b, c) { return false }
+    }
+    true
+}
+
+/// Whether two triangles overlap or touch, by the separating axis test. For two triangles that both have
+/// zero area, this can return true if they are only close.
+pub fn Triangle.touches(tri: Triangle, other: Triangle) -> bool {
+    if !hull(tri).intersects(hull(other)) { return false }
+    // Measured from one corner, so that nothing is lost far from the origin.
+    let from = wide(tri.a)
+    let p: [Vec3d; 3] = [wide(tri.a).sub(from), wide(tri.b).sub(from), wide(tri.c).sub(from)]
+    let q: [Vec3d; 3] = [wide(other.a).sub(from), wide(other.b).sub(from), wide(other.c).sub(from)]
+    let pe: [Vec3d; 3] = [p[1].sub(p[0]), p[2].sub(p[1]), p[0].sub(p[2])]
+    let qe: [Vec3d; 3] = [q[1].sub(q[0]), q[2].sub(q[1]), q[0].sub(q[2])]
+    let pn = pe[0].cross(pe[1])
+    let qn = qe[0].cross(qe[1])
+    if parts(pn, p, q) || parts(qn, p, q) { return false }
+    for i in 0..3 {
+        for j in 0..3 { if parts(pe[i].cross(qe[j]), p, q) { return false } }
+        // For triangles in one plane, where every axis above is the same.
+        if parts(pn.cross(pe[i]), p, q) || parts(qn.cross(qe[i]), p, q) { return false }
+        if parts(pn.cross(qe[i]), p, q) || parts(qn.cross(pe[i]), p, q) { return false }
+    }
+    true
+}
+
+// Whether the shapes' shadows on `axis` are apart. A zero axis never parts anything.
+@inline(always)
+priv fn parts(axis: Vec3d, p: [Vec3d; 3], q: [Vec3d; 3]) -> bool {
+    let p0 = axis.dot(p[0])
+    let p1 = axis.dot(p[1])
+    let p2 = axis.dot(p[2])
+    let q0 = axis.dot(q[0])
+    let q1 = axis.dot(q[1])
+    let q2 = axis.dot(q[2])
+    p0.max(p1).max(p2) < q0.min(q1).min(q2) || q0.max(q1).max(q2) < p0.min(p1).min(p2)
+}
+
+// The same for a box from zero to `size`.
+@inline(always)
+priv fn box_parts(axis: Vec3d, size: Vec3d, a: Vec3d, b: Vec3d, c: Vec3d) -> bool {
+    let low = (axis.x * size.x).min(0.0) + (axis.y * size.y).min(0.0) + (axis.z * size.z).min(0.0)
+    let high = (axis.x * size.x).max(0.0) + (axis.y * size.y).max(0.0) + (axis.z * size.z).max(0.0)
+    let p = axis.dot(a)
+    let q = axis.dot(b)
+    let r = axis.dot(c)
+    p.max(q).max(r) < low || p.min(q).min(r) > high
+}
+
+// Sets bit 31 iff an f32 lane has exponent 0xff (Inf or NaN); 0x7f80_0000 + 0x0080_0000 = 0x8000_0000 never wraps u32.
+@inline(always)
+priv fn u4_nonfin(a: f32, b: f32, c: f32, d: f32) -> simd<u32, 4> {
+    let v = std.simd.u32x4.from_array([a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()])
+    (v & std.simd.u32x4.splat(0x7f80_0000u32)).wrapping_add(std.simd.u32x4.splat(0x0080_0000u32))
+}
+
+@inline(always)
+priv fn tri_finite(t: Triangle) -> bool {
+    let m = u4_nonfin(t.a.x, t.a.y, t.a.z, t.b.x) | u4_nonfin(t.b.y, t.b.z, t.c.x, t.c.y)
+    let r = std.simd.u32x4.to_array(m)
+    let cz = (t.c.z.to_bits() & 0x7f80_0000u32).wrapping_add(0x0080_0000u32)
+    ((r[0] | r[1] | r[2] | r[3] | cz) & 0x8000_0000u32) == 0u32
+}
+
+@inline(always)
+priv fn hull(t: Triangle) -> math.Aabb {
+    if tri_finite(t) {
+        return math.Aabb.new(lesser(lesser(t.a, t.b), t.c), greater(greater(t.a, t.b), t.c))
+    }
+    hull_slow(t)
+}
+
+@cold
+priv fn hull_slow(t: Triangle) -> math.Aabb { math.Aabb.EMPTY.expand(t.a).expand(t.b).expand(t.c) }
+
+// A triangle with a NaN or infinite corner becomes all NaN, which every test misses.
+@inline(always)
+priv fn usable(t: Triangle) -> Triangle {
+    if tri_finite(t) { return t }
+    let none = math.Vec3.splat(std.f32.NAN)
+    Triangle { a: none, b: none, c: none }
+}
+
+@derive(Copy)
+priv struct Vec3d { priv x: f64, priv y: f64, priv z: f64 }
+
+@inline(always)
+priv fn wide(v: math.Vec3) -> Vec3d { Vec3d { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+
+@inline(always)
+priv fn Vec3d.sub(a: Vec3d, b: Vec3d) -> Vec3d { Vec3d { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+@inline(always)
+priv fn Vec3d.dot(a: Vec3d, b: Vec3d) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+@inline(always)
+priv fn Vec3d.cross(a: Vec3d, b: Vec3d) -> Vec3d {
+    Vec3d { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+// `a + ab * s + ac * t`
+@inline(always)
+priv fn Vec3d.mix(a: Vec3d, ab: Vec3d, s: f64, ac: Vec3d, t: f64) -> Vec3d {
+    Vec3d { x: a.x + ab.x * s + ac.x * t, y: a.y + ab.y * s + ac.y * t, z: a.z + ab.z * s + ac.z * t }
+}
+
+// A ray meeting the triangle in `slot`.
+@derive(Copy)
+priv struct Met { priv slot: u64, priv t: f32, priv u: f32, priv v: f32, priv side: Side }
+
+@inline(always)
+priv fn hit_of(met: Met, tri: Triangle, id: u32) -> Hit {
+    Hit { triangle: id, t: met.t, u: met.u, v: met.v, normal: normal_of(tri), side: met.side }
+}
+
+// Everything but `max_t`, which callers lower as they go.
+@inline(always)
+priv fn allows(options: RayOptions, met: Met) -> bool {
+    met.t >= options.min_t && (if options.only is .Some(side) { side == met.side } else { true })
+}
+
+// Möller and Trumbore, Fast, Minimum Storage Ray-Triangle Intersection, 1997. Every rejection is
+// written so that NaN is a miss.
+@inline(always)
+priv fn meet(ray: math.Ray, tri: Triangle, slot: u64) -> Option<Met> {
+    let a = wide(tri.a)
+    let ab = wide(tri.b).sub(a)
+    let ac = wide(tri.c).sub(a)
+    let dir = wide(ray.dir)
+    let p = dir.cross(ac)
+    let det = ab.dot(p)
+    if !(det > 0.0 || det < 0.0) { return .None }
+    let inverse = 1.0 / det
+    let from = wide(ray.origin).sub(a)
+    let u = from.dot(p) * inverse
+    if !(u >= 0.0 && u <= 1.0) { return .None }
+    let q = from.cross(ab)
+    let v = dir.dot(q) * inverse
+    if !(v >= 0.0 && u + v <= 1.0) { return .None }
+    let t = ac.dot(q) * inverse
+    if !(t >= 0.0 && t <= std.f32.MAX.to_f64()) { return .None }
+    .Some(Met { slot, t: t.to_f32(), u: u.to_f32(), v: v.to_f32(), side: if det > 0.0 { .Front } else { .Back } })
+}
+
+priv fn normal_of(tri: Triangle) -> math.Vec3 {
+    let a = wide(tri.a)
+    let n = wide(tri.b).sub(a).cross(wide(tri.c).sub(a))
+    let length = n.dot(n).sqrt()
+    if !(length > 0.0) { return math.Vec3.ZERO }
+    math.Vec3.new((n.x / length).to_f32(), (n.y / length).to_f32(), (n.z / length).to_f32())
+}
+
+// `u` and `v` weigh the triangle's second and third corners.
+@derive(Copy)
+priv struct Near { priv point: math.Vec3, priv distance_sq: f64, priv u: f64, priv v: f64 }
+
+@inline(always)
+priv fn closest_of(near: Near, tri: Triangle, id: u32) -> Closest {
+    Closest {
+        triangle: id, point: near.point, distance: near.distance_sq.sqrt().to_f32()
+        u: near.u.to_f32(), v: near.v.to_f32(), normal: normal_of(tri)
+    }
+}
+
+// Finds which corner, edge or face the point is nearest to (Ericson, Real-Time Collision
+// Detection, 5.1.5).
+priv fn nearest_on(tri: Triangle, point: math.Vec3) -> Near {
+    let p = wide(point)
+    let a = wide(tri.a)
+    let b = wide(tri.b)
+    let c = wide(tri.c)
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let n = ab.cross(ac)
+    if !(n.dot(n) > ab.dot(ab) * ac.dot(ac) * FLAT) { return nearest_on_flat(p, a, b, c) }
+    let d1 = ab.dot(p.sub(a))
+    let d2 = ac.dot(p.sub(a))
+    if d1 <= 0.0 && d2 <= 0.0 { return near_at(p, a, 0.0, 0.0) }
+    let d3 = ab.dot(p.sub(b))
+    let d4 = ac.dot(p.sub(b))
+    if d3 >= 0.0 && d4 <= d3 { return near_at(p, b, 1.0, 0.0) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let s = d1 / (d1 - d3)
+        return near_at(p, a.mix(ab, s, ac, 0.0), s, 0.0)
+    }
+    let d5 = ab.dot(p.sub(c))
+    let d6 = ac.dot(p.sub(c))
+    if d6 >= 0.0 && d5 <= d6 { return near_at(p, c, 0.0, 1.0) }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let s = d2 / (d2 - d6)
+        return near_at(p, a.mix(ab, 0.0, ac, s), 0.0, s)
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let s = (d4 - d3) / (d4 - d3 + (d5 - d6))
+        return near_at(p, a.mix(ab, 1.0 - s, ac, s), 1.0 - s, s)
+    }
+    let total = va + vb + vc
+    near_at(p, a.mix(ab, vb / total, ac, vc / total), vb / total, vc / total)
+}
+
+// A flat triangle is only its edges, and the regions above would divide by zero on one.
+priv const FLAT: f64 = 0.000000000000000000000001
+
+priv fn nearest_on_flat(p: Vec3d, a: Vec3d, b: Vec3d, c: Vec3d) -> Near {
+    let ab = along(p, a, b)
+    let bc = along(p, b, c)
+    let ca = along(p, c, a)
+    let best = near_at(p, a.mix(b.sub(a), ab, a, 0.0), ab, 0.0)
+    best = nearer(best, near_at(p, b.mix(c.sub(b), bc, b, 0.0), 1.0 - bc, bc))
+    nearer(best, near_at(p, c.mix(a.sub(c), ca, c, 0.0), 0.0, 1.0 - ca))
+}
+
+// How far along the edge, from 0 to 1, the nearest point is.
+priv fn along(p: Vec3d, a: Vec3d, b: Vec3d) -> f64 {
+    let ab = b.sub(a)
+    let length_sq = ab.dot(ab)
+    if length_sq > 0.0 { (ab.dot(p.sub(a)) / length_sq).max(0.0).min(1.0) } else { 0.0 }
+}
+
+@inline(always)
+priv fn nearer(a: Near, b: Near) -> Near { if b.distance_sq < a.distance_sq { b } else { a } }
+
+@inline(always)
+priv fn near_at(p: Vec3d, q: Vec3d, u: f64, v: f64) -> Near {
+    let d = p.sub(q)
+    Near { point: math.Vec3.new(q.x.to_f32(), q.y.to_f32(), q.z.to_f32()), distance_sq: d.dot(d), u, v }
+}

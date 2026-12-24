@@ -1,0 +1,7 @@
+/// The program in the README.
+Package {
+    name: "pick"
+    src: "."
+    entry: "pick.main"
+    deps: [Dep { name: "bloodvh", caps: [] }, Dep { name: "math", source: .Blood, caps: [] }]
+}

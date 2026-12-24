@@ -1,0 +1,132 @@
+/// Overlap tests and custom queries.
+namespace bloodvh
+
+/// Calls `visit` with every triangle in the boxes that `overlaps` accepts, until it returns
+/// `.Stop`. Use it for shapes that have no function of their own.
+///
+/// `overlaps` must accept every box that contains a match. `visit` gets every triangle in the accepted
+/// boxes, so it has to test each one.
+///
+/// ```blood
+/// // Every triangle that touches a capsule.
+/// let reach = math.Aabb.EMPTY.expand(feet).expand(head)
+/// let around = math.Aabb.new(reach.min.sub(math.Vec3.splat(radius)), reach.max.add(math.Vec3.splat(radius)))
+/// bvh.search({ box => box.intersects(around) }) { _, triangle =>
+///     let near = triangle.closest_to_segment(feet, head)
+///     if near.distance <= radius { push_out(near.point, near.on_segment) }
+///     .Continue
+/// }
+/// ```
+pub fn Bvh.search(bvh: Bvh, overlaps: math.Aabb -> bool fails E, visit: (u32, Triangle) -> Next fails E) fails E {
+    walk(bvh.nodes, { box => overlaps(box)? }) { slot => visit(bvh.ids[slot], bvh.tris[slot])? }
+}
+
+/// The nearest triangle by a custom distance, or `.None` if nothing is within `max_distance`. Ties go to
+/// the lowest triangle index.
+///
+/// `to_box` must be a lower bound: never more than `to_triangle` for any triangle in that box. A NaN
+/// distance is ignored.
+///
+/// ```blood
+/// // The triangle nearest to a segment. `sphere_gap` returns a lower bound.
+/// let near = bvh.nearest_by({ box => sphere_gap(box, middle, half_length) }) { triangle =>
+///     triangle.closest_to_segment(from, to).distance
+/// }
+/// ```
+pub fn Bvh.nearest_by(bvh: Bvh, to_box: math.Aabb -> f32 fails E, max_distance: f32 = std.f32.INFINITY, to_triangle: Triangle -> f32 fails E) -> Option<Nearest> fails E {
+    let best: Option<Nearest> = .None
+    walk_near(bvh.nodes, max_distance.to_f64(), { box => to_box(box)?.to_f64() }) { slot, mut limit =>
+        let distance = to_triangle(bvh.tris[slot])?
+        take_nearer(mut best, mut limit, bvh.ids[slot], distance)
+    }
+    best
+}
+
+/// The result of `nearest_by`.
+@derive(Eq, Show, Copy)
+pub struct Nearest {
+    /// The triangle index, or the box index for a `BoxBvh`.
+    pub id: u32
+    pub distance: f32
+}
+
+@inline(always)
+priv fn take_nearer(mut best: Option<Nearest>, mut limit: f64, id: u32, distance: f32) {
+    let first = if best is .Some(b) { id < b.id } else { true }
+    if distance.to_f64() < limit || (distance.to_f64() == limit && first) {
+        limit = distance.to_f64()
+        best = .Some(Nearest { id, distance })
+    }
+}
+
+/// Calls `f` with every triangle that touches the box, until it returns `.Stop`.
+pub fn Bvh.for_each_in_box(bvh: Bvh, box: math.Aabb, f: (u32, Triangle) -> Next fails E) fails E {
+    walk(bvh.nodes, { b => b.intersects(box) }) { slot =>
+        if bvh.tris[slot].touches_box(box) { f(bvh.ids[slot], bvh.tris[slot])? } else { .Continue }
+    }
+}
+
+/// Calls `f` with the closest point of every triangle that touches the sphere, until it returns
+/// `.Stop`.
+///
+/// ```blood
+/// bvh.for_each_in_sphere(center, radius) { c =>
+///     push = push.add(center.sub(c.point).normalize_or_zero().scale(radius - c.distance))
+///     .Continue
+/// }
+/// ```
+pub fn Bvh.for_each_in_sphere(bvh: Bvh, center: math.Vec3, radius: f32, f: Closest -> Next fails E) fails E {
+    if !center.is_finite() || !(radius >= 0.0) { return }
+    let reach = radius.to_f64() * radius.to_f64()
+    walk(bvh.nodes, { b => gap_sq(b, center) <= reach }) { slot =>
+        let near = nearest_on(bvh.tris[slot], center)
+        if near.distance_sq <= reach { f(closest_of(near, bvh.tris[slot], bvh.ids[slot]))? } else { .Continue }
+    }
+}
+
+/// Whether the mesh's surface touches the box. False for a box entirely inside a closed mesh.
+pub fn Bvh.touches_box(bvh: Bvh, box: math.Aabb) -> bool {
+    let found = false
+    bvh.for_each_in_box(box) { _, _ =>
+        found = true
+        .Stop
+    }
+    found
+}
+
+/// Whether the mesh's surface touches the sphere. False for a sphere entirely inside a closed mesh.
+pub fn Bvh.touches_sphere(bvh: Bvh, center: math.Vec3, radius: f32) -> bool {
+    let found = false
+    bvh.for_each_in_sphere(center, radius) { _ =>
+        found = true
+        .Stop
+    }
+    found
+}
+
+/// Calls `f` with the indices of every pair of touching triangles, one from each mesh, until it returns
+/// `.Stop`. `placed` transforms `other` to this mesh's local space.
+///
+/// ```blood
+/// let b_in_a = a_to_world.inverse().mul(b_to_world)
+/// a.for_each_touching(b, b_in_a) { mine, theirs =>
+///     mark(mine, theirs)
+///     .Continue
+/// }
+/// ```
+pub fn Bvh.for_each_touching(bvh: Bvh, other: Bvh, placed: math.Transform = math.Transform.IDENTITY, f: (u32, u32) -> Next fails E) fails E {
+    if !placed.is_finite() { return }
+    walk_pairs(bvh.nodes, other.nodes, { box => placed_box(box, placed) }) { p, q =>
+        if bvh.tris[p].touches(moved(other.tris[q], placed)) { f(bvh.ids[p], other.ids[q])? } else { .Continue }
+    }
+}
+
+/// Whether the surfaces of two meshes touch. `placed` transforms `other` to this mesh's local space.
+pub fn Bvh.touches(bvh: Bvh, other: Bvh, placed: math.Transform = math.Transform.IDENTITY) -> bool {
+    let found = false
+    bvh.for_each_touching(other, placed) { _, _ =>
+        found = true
+        .Stop
+    }
+    found
+}
