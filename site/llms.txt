@@ -20,3 +20,4 @@ It does not include collision response, GPU queries, mesh cutting or file loadin
 ## Related
 
 - [blood-earcut](https://lassenordahl.github.io/blood-earcut/llms.txt): a port of Mapbox's earcut: triangulates polygons in 2D and 3D, and extrudes them into meshes
+- [blood-meshoptimizer](https://lassenordahl.github.io/blood-meshoptimizer/llms.txt): simplifies triangle meshes, makes levels of detail, and reorders meshes for faster rendering

@@ -95,6 +95,7 @@ instance. Call `set_instances` when instances move; it is cheap enough to call e
 ## Related libraries
 
 - [blood-earcut](https://lassenordahl.github.io/blood-earcut/): polygon triangulation in 2D and 3D, and extrusion into solids
+- [blood-meshoptimizer](https://lassenordahl.github.io/blood-meshoptimizer/): mesh simplification, levels of detail and vertex cache optimization
 - [geo](https://github.com/adonm/blood-geo): GeoJSON, WKT and WKB, polygon clipping and joining, map projections
 - [geoio](https://github.com/adonm/blood-geoio): Shapefile, FlatGeobuf, GeoPackage and other map files
 - [pmtiles](https://github.com/adonm/blood-pmtiles): PMTiles and MBTiles map tiles
