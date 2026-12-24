@@ -132,7 +132,7 @@ return the same number of hits. The benchmark uses one mesh on one machine; `ben
 
 ## Versions
 
-Tested with Blood 0.0.19. 0.1.x releases have no breaking changes. See the
+Tested with Blood 0.0.19 and 0.0.22. 0.1.x releases have no breaking changes. See the
 [changelog](https://github.com/lassenordahl/bloodvh/blob/main/CHANGELOG.md).
 
 ## License
