@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+Fixes the build with Blood 0.0.26. The API is the same as in 0.1.0. Tested with Blood 0.0.22 and 0.0.26.
+
+- Blood 0.0.26 refused to compile `Scene.for_each_in_sphere`, and so any project that uses the
+  package. Its results are the same as before.
+- The repository is built with Blood 0.0.26, pinned in `workspace.blood`. Projects that use the
+  package choose their own version.
+
 ## 0.1.0
 
 First release. Tested with Blood 0.0.19.

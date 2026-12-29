@@ -14,7 +14,7 @@ algorithms are from published papers, listed under [References](#references).
 ## Install
 
 ```sh
-blood pkg add github:lassenordahl/bloodvh@v0.1.0
+blood pkg add github:lassenordahl/bloodvh@v0.1.1
 blood pkg add math
 ```
 
