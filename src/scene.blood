@@ -124,19 +124,24 @@ pub fn Scene.for_each_in_sphere(scene: Scene, center: math.Vec3, radius: f32, f:
     walk(scene.tree.nodes, { box => gap_sq(box, center) <= reach }) { at =>
         let instance = scene.tree.ids[at]
         let place = scene.placed[instance.to_u64()]
-        let next = Next.Continue
-        walk(scene.meshes[place.mesh].nodes, { box => gap_sq(placed_box(box, place.to_world), center) <= reach }) { slot =>
-            let tri = moved(scene.meshes[place.mesh].tris[slot], place.to_world)
-            let near = nearest_on(tri, center)
-            if near.distance_sq <= reach {
-                let c = closest_of(near, tri, scene.meshes[place.mesh].ids[slot])
-                let normal = if place.mirrored { c.normal.neg() } else { c.normal }
-                next = f(SceneClosest { instance, closest: Closest { normal, ..c } })?
-            }
-            next
+        each_placed_in_sphere(scene.meshes[place.mesh], place, instance, center, reach, f)?
+    }
+}
+
+// One instance of `Scene.for_each_in_sphere`. `reach` is the squared radius. Returns the last answer from `f`.
+priv fn each_placed_in_sphere(bvh: Bvh, place: Placed, instance: u32, center: math.Vec3, reach: f64, f: SceneClosest -> Next fails E) -> Next fails E {
+    let next = Next.Continue
+    walk(bvh.nodes, { box => gap_sq(placed_box(box, place.to_world), center) <= reach }) { slot =>
+        let tri = moved(bvh.tris[slot], place.to_world)
+        let near = nearest_on(tri, center)
+        if near.distance_sq <= reach {
+            let c = closest_of(near, tri, bvh.ids[slot])
+            let normal = if place.mirrored { c.normal.neg() } else { c.normal }
+            next = f(SceneClosest { instance, closest: Closest { normal, ..c } })?
         }
         next
     }
+    next
 }
 
 priv fn place_all(meshes: [Bvh], instances: [Instance]) -> Vec<Placed> fails { Error } {
