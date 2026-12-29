@@ -1,5 +1,7 @@
 # bloodvh
 
+[![BloodPkg](https://bloodpkg.org/badge/lassenordahl/bloodvh.svg)](https://bloodpkg.org/pkg/lassenordahl/bloodvh/)
+
 [![A red artery that splits, with blood cells around it. A ray hits it, and thin boxes show the tree.](site/preview/card.png)](https://lassenordahl.github.io/bloodvh/)
 
 A bounding volume hierarchy (BVH) library for triangle meshes, written in
