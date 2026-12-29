@@ -22,7 +22,7 @@ The name is always lowercase: bloodvh. The type is `Bvh`.
 
 - Run `blood test` as you go, then `blood check && blood lint` once at the end.
 - After changing `tree.blood`, `walk.blood` or `triangle.blood`, also run
-  `blood test src/random_tests.blood src/shapes_tests.blood --seeds 400`.
+  `bench/seeds.sh`.
 - Write docs and comments in plain technical English: standard terms (vertex, index, bounding box,
   sphere), no metaphors, jokes or sales talk. Cite the paper or library behind an algorithm.
 - Every public item has a `///` comment with its units, its edge cases and a short example. The

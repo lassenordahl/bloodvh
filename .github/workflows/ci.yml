@@ -22,7 +22,7 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
-      - run: blood test src/random_tests.blood src/shapes_tests.blood --seeds 40
+      - run: bench/seeds.sh 40
       - run: blood run pick.main
       - run: blood run yard.main
       - run: ./site/build.sh
