@@ -1,0 +1,47 @@
+/// Inside or outside a closed mesh.
+namespace bloodvh
+
+// Directions that no edge or face of a real mesh is likely to line up with.
+priv const PROBES: [math.Vec3; 3] = [
+    math.Vec3 { x: 0.5377281, y: 0.7219043, z: 0.4354519 }
+    math.Vec3 { x: -0.8110753, y: 0.3141871, z: 0.4934227 }
+    math.Vec3 { x: 0.2718557, y: -0.5772319, z: -0.7699921 }
+]
+
+/// Whether a point is inside a closed mesh. The mesh must have no holes, and its triangles must all face outward, or
+/// all inward. Otherwise the answer can be wrong. Parts may overlap. A hollow space must be lined with triangles that
+/// face into it. A point on the surface can be either.
+///
+/// It casts two rays from the point, and a third if they disagree, because a ray that hits an edge exactly counts two
+/// triangles.
+///
+/// ```blood
+/// if bvh.contains(diver) { hold_breath() }
+/// ```
+pub fn Bvh.contains(bvh: Bvh, point: math.Vec3) -> bool {
+    if !bvh.bounds().contains(point) { return false }
+    let first = crosses(bvh, point, PROBES[0])
+    if crosses(bvh, point, PROBES[1]) == first { first } else { crosses(bvh, point, PROBES[2]) }
+}
+
+/// The distance from a point to a closed mesh, negative inside, or `.None` if the surface is not within `max_distance`.
+/// `Bvh.contains` decides the sign, and has the same requirements.
+///
+/// ```blood
+/// // Fill a grid with distances.
+/// let grid = [bvh.signed_distance(cell_center(i)) ?? std.f32.INFINITY for i in 0..cells]
+/// ```
+pub fn Bvh.signed_distance(bvh: Bvh, point: math.Vec3, max_distance: f32 = std.f32.INFINITY) -> Option<f32> {
+    let .Some(near) = bvh.closest_point(point, max_distance) else { return .None }
+    .Some(if bvh.contains(point) { -near.distance } else { near.distance })
+}
+
+// Counts the surfaces that the ray leaves through, minus those it enters through.
+priv fn crosses(bvh: Bvh, point: math.Vec3, dir: math.Vec3) -> bool {
+    let sum: i64 = 0
+    bvh.for_each_hit(math.Ray.new(point, dir)) { hit =>
+        sum += if hit.side == Side.Back { 1 } else { -1 }
+        .Continue
+    }
+    sum != 0
+}

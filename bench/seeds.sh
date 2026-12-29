@@ -24,7 +24,7 @@ while [ "$share" -lt "$jobs" ]; do
   # The first shares take the seeds that don't divide evenly.
   count=$((seeds / jobs + (share < seeds % jobs)))
   # Runs that share a store wait for each other, so each has its own.
-  (blood --db "$out/$share.db" test src/random_tests.blood src/shapes_tests.blood --seeds "$first:$count" > "$out/$share.txt" 2>&1 || echo "seeds $first:$count" >> "$out/failed") &
+  (blood --db "$out/$share.db" test src/random_tests.blood src/shapes_tests.blood src/dynamic_tests.blood --seeds "$first:$count" > "$out/$share.txt" 2>&1 || echo "seeds $first:$count" >> "$out/failed") &
   first=$((first + count))
   share=$((share + 1))
 done

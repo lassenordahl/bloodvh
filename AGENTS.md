@@ -7,6 +7,8 @@ The name is always lowercase: bloodvh. The type is `Bvh`.
 | `src/bloodvh.blood` | `Bvh`: building, rays and closest points, and the shared public types |
 | `src/shapes.blood` | `Bvh`: overlap tests, `search` and `nearest_by` |
 | `src/scene.blood`, `src/boxes.blood` | `Scene` and `BoxBvh` |
+| `src/dynamic.blood` | `DynamicBvh`: boxes that come, go and move one at a time |
+| `src/frustum.blood`, `src/inside.blood` | `Frustum` and view culling; `contains` and `signed_distance` |
 | `src/triangle.blood` | `Triangle`, and one ray, point or shape against one triangle |
 | `src/walk.blood` | The ways to walk the tree. Every query is one of these with a test at the leaves |
 | `src/saved.blood` | Saving and loading a tree |
@@ -21,7 +23,7 @@ The name is always lowercase: bloodvh. The type is `Bvh`.
 | `site/preview/` | The video that links to the site show, and the icons: `site/preview/render.sh` redraws them |
 
 - Run `blood test` as you go, then `blood check && blood lint` once at the end.
-- After changing `tree.blood`, `walk.blood` or `triangle.blood`, also run
+- After changing `tree.blood`, `walk.blood`, `triangle.blood` or `dynamic.blood`, also run
   `bench/seeds.sh`.
 - Write docs and comments in plain technical English: standard terms (vertex, index, bounding box,
   sphere), no metaphors, jokes or sales talk. Cite the paper or library behind an algorithm.

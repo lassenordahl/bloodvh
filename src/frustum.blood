@@ -1,0 +1,82 @@
+/// What a camera can see.
+namespace bloodvh
+
+/// The volume that a camera sees, for culling. Six planes that face inward: a point is inside if
+/// `x * p.x + y * p.y + z * p.z + p.w` is at least zero for every plane.
+@derive(Copy)
+pub struct Frustum { pub planes: [math.Vec4; 6] }
+
+/// The frustum of a view-projection matrix. Expects depth from 0 to 1, as `math.Mat4.perspective_rh_zo` makes.
+/// Reversed and infinite depth work too. For the frustum in a mesh's local space, multiply the matrix by the mesh's
+/// transform first.
+///
+/// ```blood
+/// let frustum = bloodvh.Frustum.from_view_projection(projection.mul(view))
+/// tree.for_each_in_frustum(frustum) { id =>
+///     draw(id)
+///     .Continue
+/// }
+/// ```
+pub fn Frustum.from_view_projection(m: math.Mat4) -> Frustum {
+    let x = math.Vec4.new(m.x_axis.x, m.y_axis.x, m.z_axis.x, m.w_axis.x)
+    let y = math.Vec4.new(m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y)
+    let z = math.Vec4.new(m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z)
+    let w = math.Vec4.new(m.x_axis.w, m.y_axis.w, m.z_axis.w, m.w_axis.w)
+    Frustum { planes: [plus(w, x, 1.0), plus(w, x, -1.0), plus(w, y, 1.0), plus(w, y, -1.0), z, plus(w, z, -1.0)] }
+}
+
+/// Whether a box may be in view. Never `false` for a box that is in view, but it can be `true` for one just outside,
+/// near a corner of the frustum. `false` for an empty box.
+pub fn Frustum.may_see(f: Frustum, box: math.Aabb) -> bool {
+    if box.is_empty() { return false }
+    for i in 0..6 {
+        let p = f.planes[i]
+        // The corner farthest along the plane's normal.
+        let far = math.Vec3.new(if p.x < 0.0 { box.min.x } else { box.max.x }, if p.y < 0.0 { box.min.y } else { box.max.y }, if p.z < 0.0 { box.min.z } else { box.max.z })
+        if behind(p, far) { return false }
+    }
+    true
+}
+
+/// Calls `f` with every triangle that may be in view, until it returns `.Stop`. It skips triangles that are entirely
+/// behind one of the planes. A few just outside, near a corner of the frustum, are not skipped.
+pub fn Bvh.for_each_in_frustum(bvh: Bvh, frustum: Frustum, f: (u32, Triangle) -> Next fails E) fails E {
+    walk(bvh.nodes, { box => frustum.may_see(box) }) { slot =>
+        if sees(frustum, bvh.tris[slot]) { f(bvh.ids[slot], bvh.tris[slot])? } else { .Continue }
+    }
+}
+
+/// Calls `f` with the index of every box that may be in view, until it returns `.Stop`. See `Frustum.may_see`.
+pub fn BoxBvh.for_each_in_frustum(tree: BoxBvh, frustum: Frustum, f: u32 -> Next fails E) fails E {
+    walk(tree.nodes, { box => frustum.may_see(box) }) { slot =>
+        if frustum.may_see(tree.boxes[slot]) { f(tree.ids[slot])? } else { .Continue }
+    }
+}
+
+/// Calls `f` with the id of every box that may be in view, until it returns `.Stop`. See `Frustum.may_see`.
+pub fn DynamicBvh.for_each_in_frustum(tree: DynamicBvh, frustum: Frustum, f: u32 -> Next fails E) fails E {
+    walk(tree.nodes, { box => frustum.may_see(box) }) { slot =>
+        if frustum.may_see(tree.boxes[slot]) { f(slot.to_u32())? } else { .Continue }
+    }
+}
+
+priv fn plus(a: math.Vec4, b: math.Vec4, k: f32) -> math.Vec4 { math.Vec4.new(a.x + b.x * k, a.y + b.y * k, a.z + b.z * k, a.w + b.w * k) }
+
+priv fn sees(frustum: Frustum, tri: Triangle) -> bool {
+    // Triangles that can't be used have NaN corners.
+    if !tri.a.is_finite() { return false }
+    for i in 0..6 {
+        let p = frustum.planes[i]
+        if behind(p, tri.a) && behind(p, tri.b) && behind(p, tri.c) { return false }
+    }
+    true
+}
+
+// Clearly behind the plane: a point within rounding of it counts as in front.
+priv fn behind(p: math.Vec4, at: math.Vec3) -> bool {
+    let x = p.x.to_f64() * at.x.to_f64()
+    let y = p.y.to_f64() * at.y.to_f64()
+    let z = p.z.to_f64() * at.z.to_f64()
+    let w = p.w.to_f64()
+    x + y + z + w < (x.abs() + y.abs() + z.abs() + w.abs()) * -0.0000005
+}

@@ -2,7 +2,7 @@
 
 > A bounding volume hierarchy (BVH) library for the Blood language (blood-lang.org): raycasts, closest points and collision tests for triangle meshes.
 
-Use it when Blood code needs mouse picking, line of sight, collision or overlap tests, the closest point on a mesh, CPU ray tracing, or broad-phase collision detection between many objects. It is written in Blood and needs no capabilities or FFI. Queries don't allocate.
+Use it when Blood code needs mouse picking, line of sight, collision or overlap tests, the closest point on a mesh, signed distances, frustum culling, CPU ray tracing, or broad-phase collision detection between many moving objects. It is written in Blood and needs no capabilities or FFI. Queries don't allocate.
 
 It does not include collision response, GPU queries, mesh cutting or file loading.
 

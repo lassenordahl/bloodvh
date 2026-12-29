@@ -1,6 +1,6 @@
 # Plan
 
-0.1.0 has the tree, rays, closest points, overlap tests, custom queries, scenes, trees over boxes,
+0.1 has the tree, rays, closest points, signed distances, overlap tests, custom queries, scenes, trees over boxes,
 saving, benchmarks, docs and a browser example.
 
 The target feature set is that of three-mesh-bvh, plus scenes and broad-phase collision detection as in
@@ -14,7 +14,6 @@ Export ways to walk the tree, never its nodes, so that the layout stays free to 
 - Build on several threads.
 - Benchmark overlap and scene queries too.
 - Moving shapes: where a ball or capsule first touches as it travels.
-- Tell reliably whether a point is inside a closed mesh, and give signed distances.
 - Say when a refitted tree has become slow enough to be worth building again.
 - Offer `Triangle`'s tests and `screen_ray` to Blood's own `math` package, where they'd fit better.
 

@@ -29,11 +29,11 @@ priv fn end_of(n: Node) -> u64 { n.first.to_u64() + n.count.to_u64() }
 priv fn box_of(n: Node) -> math.Aabb { math.Aabb.new(n.lo, n.hi) }
 
 // Refuses bad buffers before anything is read from them.
-priv fn inspect(positions: [math.Vec3], indices: [u32]) -> u32 fails { Error } {
+priv fn inspect(vertices: u64, indices: [u32]) -> u32 fails { Error } {
     if indices.len() % 3 != 0 { fail .IncompleteTriangle }
     if indices.len() / 3 > std.u32.MAX.to_u64() { fail .TooManyTriangles }
     for at in 0..indices.len() {
-        if indices[at].to_u64() >= positions.len() { fail .IndexOutOfRange { at } }
+        if indices[at].to_u64() >= vertices { fail .IndexOutOfRange { at } }
     }
     (indices.len() / 3).to_u32()
 }

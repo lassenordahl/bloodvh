@@ -3,7 +3,7 @@
 /// Build a `Bvh` once from vertex and index buffers, then query it. It stores a packed copy of the
 /// triangles, and does not borrow, change or reorder your buffers.
 ///
-/// `BoxBvh` is a tree over bounding boxes, and `Scene` is a tree over mesh instances. `Triangle` has
+/// `BoxBvh` and `DynamicBvh` are trees over bounding boxes, and `Scene` is a tree over mesh instances. `Triangle` has
 /// the individual triangle tests. No I/O or capabilities. Queries don't allocate.
 namespace bloodvh
 
@@ -99,7 +99,7 @@ pub struct Closest {
 /// if bvh.raycast(ray) is .Some(hit) { select(hit.triangle) }
 /// ```
 pub fn Bvh.build(positions: [math.Vec3], indices: [u32]) -> Bvh fails { Error } {
-    let count = inspect(positions, indices)?
+    let count = inspect(positions.len(), indices)?
     let (boxes, ids) = collect_boxes(count) { triangle => corners(positions, indices, triangle) }
     let nodes = plan_boxes(mut boxes, mut ids)
     let tris = gather_tris(ids.view_of()) { triangle => corners(positions, indices, triangle) }
@@ -125,6 +125,51 @@ pub fn Bvh.build_with(count: u32, triangle_at: u32 -> Triangle) -> Bvh {
     let nodes = plan_boxes(mut boxes, mut ids)
     let tris = gather_tris(ids.view_of(), triangle_at)
     Bvh { nodes, tris, ids }
+}
+
+/// `Bvh.build` for packed coordinates: x, y and z of each vertex, one after another. Numbers left over at the end are
+/// ignored.
+///
+/// ```blood
+/// let bvh = bloodvh.Bvh.build_flat([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0, 1, 2])?
+/// ```
+pub fn Bvh.build_flat(positions: [f32], indices: [u32]) -> Bvh fails { Error } {
+    let count = inspect(positions.len() / 3, indices)?
+    Bvh.build_with(count) { triangle => flat_corners(positions, indices, triangle) }
+}
+
+/// `Bvh.build_flat` for `f64`. The tree stores and tests `f32`, so coordinates are rounded. If they are large, such as
+/// map coordinates in meters, subtract a point near the mesh from them first, and from rays and points too.
+///
+/// ```blood
+/// let near = [positions[i] - origin[i % 3] for i in 0..positions.len()]
+/// let bvh = bloodvh.Bvh.build_flat_f64(near, indices)?
+/// ```
+pub fn Bvh.build_flat_f64(positions: [f64], indices: [u32]) -> Bvh fails { Error } {
+    let count = inspect(positions.len() / 3, indices)?
+    Bvh.build_with(count) { triangle => flat_corners_f64(positions, indices, triangle) }
+}
+
+@inline(always)
+priv fn flat_corners(positions: [f32], indices: [u32], triangle: u32) -> Triangle {
+    let at = triangle.to_u64() * 3
+    let corner: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+    for k in 0..3 {
+        let v = indices[at + k].to_u64() * 3
+        corner[k] = math.Vec3.new(positions[v], positions[v + 1], positions[v + 2])
+    }
+    Triangle { a: corner[0], b: corner[1], c: corner[2] }
+}
+
+@inline(always)
+priv fn flat_corners_f64(positions: [f64], indices: [u32], triangle: u32) -> Triangle {
+    let at = triangle.to_u64() * 3
+    let corner: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+    for k in 0..3 {
+        let v = indices[at + k].to_u64() * 3
+        corner[k] = math.Vec3.new(positions[v].to_f32(), positions[v + 1].to_f32(), positions[v + 2].to_f32())
+    }
+    Triangle { a: corner[0], b: corner[1], c: corner[2] }
 }
 
 @inline(always)
@@ -174,8 +219,22 @@ priv fn gather_tris(ids: [u32], triangle_at: u32 -> Triangle) -> Vec<Triangle> {
 /// If this fails, the tree is unchanged.
 pub fn Bvh.refit(mut bvh: Bvh, positions: [math.Vec3], indices: [u32]) fails { Error } {
     if indices.len() != bvh.ids.len() * 3 { fail .CountChanged }
-    let _ = inspect(positions, indices)?
+    let _ = inspect(positions.len(), indices)?
     bvh.refit_with() { triangle => corners(positions, indices, triangle) }
+}
+
+/// `refit` for packed coordinates, as in `build_flat`.
+pub fn Bvh.refit_flat(mut bvh: Bvh, positions: [f32], indices: [u32]) fails { Error } {
+    if indices.len() != bvh.ids.len() * 3 { fail .CountChanged }
+    let _ = inspect(positions.len() / 3, indices)?
+    bvh.refit_with() { triangle => flat_corners(positions, indices, triangle) }
+}
+
+/// `refit` for packed `f64` coordinates, as in `build_flat_f64`.
+pub fn Bvh.refit_flat_f64(mut bvh: Bvh, positions: [f64], indices: [u32]) fails { Error } {
+    if indices.len() != bvh.ids.len() * 3 { fail .CountChanged }
+    let _ = inspect(positions.len() / 3, indices)?
+    bvh.refit_with() { triangle => flat_corners_f64(positions, indices, triangle) }
 }
 
 /// `refit` for a tree made by `build_with`, or for any other layout.
@@ -226,6 +285,19 @@ priv fn refit_mesh(mut nodes: [Node], mut tris: [Triangle], ids: [u32], triangle
 pub fn Bvh.raycast(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}) -> Option<Hit> {
     let .Some(met) = bvh.nearest_met(ray, options) else { return .None }
     .Some(hit_of(met, bvh.tris[met.slot], bvh.ids[met.slot]))
+}
+
+/// `Bvh.raycast` for many rays. Replaces the contents of `out` with one result per ray, in the same order. It only
+/// allocates if `out` is too small, so reuse it.
+///
+/// ```blood
+/// let hits: Vec<Option<bloodvh.Hit>> = []
+/// bvh.raycast_many(rays, mut hits)
+/// ```
+pub fn Bvh.raycast_many(bvh: Bvh, rays: [math.Ray], mut out: Vec<Option<Hit>>, options: RayOptions = RayOptions {}) {
+    out.clear()
+    out.reserve(rays.len())
+    for ray in rays { out.push(bvh.raycast(ray, options)) }
 }
 
 /// The nearest hit that `keep` accepts. `keep` is called in no particular order, and also for hits
@@ -285,7 +357,7 @@ pub fn Bvh.occluded(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}
 /// ```
 ///
 /// If `f` fails, the query stops. A ray through a shared edge hits both triangles, so counting hits
-/// is not a reliable point-in-mesh test.
+/// is not a reliable point-in-mesh test. Use `Bvh.contains`.
 pub fn Bvh.for_each_hit(bvh: Bvh, ray: math.Ray, options: RayOptions = RayOptions {}, f: Hit -> Next fails E) fails E {
     if !can_hit(ray) { return }
     walk_ray(bvh.nodes, slabs_of(ray, options.min_t), options.max_t) { slot, mut limit =>

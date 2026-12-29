@@ -47,16 +47,22 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, bloodvh.Error } {
 |---|---|
 | Build a tree | `Bvh.build(positions, indices)?` |
 | Build a tree from another vertex layout | `Bvh.build_with(count) { triangle => ... }` |
+| Build a tree from packed `f32` or `f64` coordinates | `Bvh.build_flat(positions, indices)?`, `Bvh.build_flat_f64(positions, indices)?` |
 | Update the tree after vertices move | `bvh.refit(positions, indices)?` |
 | Find the nearest ray hit | `bvh.raycast(ray)` |
+| Find the nearest hit of many rays | `bvh.raycast_many(rays, mut hits)` |
 | Find the nearest ray hit that passes a filter | `bvh.raycast_where(ray) { hit => ... }` |
 | Test if a ray hits anything | `bvh.occluded(ray, bloodvh.RayOptions { max_t: 0.999 })` |
 | Visit every ray hit | `bvh.for_each_hit(ray) { hit => ... }` |
 | Find the closest point on the mesh | `bvh.closest_point(point, max_distance)` |
+| Test if a point is inside a closed mesh | `bvh.contains(point)` |
+| Get the signed distance to a closed mesh | `bvh.signed_distance(point, max_distance)` |
+| Visit every triangle in a camera's view | `bvh.for_each_in_frustum(frustum) { id, triangle => ... }` |
 | Visit every triangle that touches a sphere or box | `bvh.for_each_in_sphere(center, radius) { c => ... }`, `bvh.for_each_in_box(box) { id, triangle => ... }` |
 | Visit every pair of touching triangles in two meshes | `bvh.for_each_touching(other, placed) { mine, theirs => ... }` |
 | Save and load a tree | `bvh.to_bytes()`, `Bvh.from_bytes(bytes, positions, indices)?` |
 | Convert a screen position to a ray | `bloodvh.screen_ray(inverse_view_projection, x, y)` |
+| Get a camera's view, for culling | `bloodvh.Frustum.from_view_projection(view_projection)` |
 
 ### Many meshes
 
@@ -65,6 +71,27 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, bloodvh.Error } {
 instance. Call `set_instances` when instances move; it is cheap enough to call every frame.
 [`examples/yard`](https://github.com/lassenordahl/bloodvh/blob/main/examples/yard/main.blood) uses a
 `Scene` for mouse picking and for a bouncing ball.
+
+### Moving objects
+
+`DynamicBvh` is a tree over bounding boxes that can be added, moved and removed one at a time, for the
+objects of a game or a simulation:
+
+```blood
+// Boxes are stored 0.1 larger on every side, so that small moves are quick.
+let tree = bloodvh.DynamicBvh.new(0.1)
+let ball = tree.insert(ball_box)
+let _ = tree.update(ball, moved_box)
+tree.for_each_pair() { a, b =>
+    collide(a, b)
+    .Continue
+}
+let _ = tree.remove(ball)
+```
+
+It has the queries of `BoxBvh`: `raycast`, `search`, `nearest_by`, `for_each_in_box`,
+`for_each_in_frustum` and `for_each_pair`. If all boxes are known at the start, use `BoxBvh`, which
+builds a better tree.
 
 ### Custom queries
 
@@ -88,7 +115,10 @@ instance. Call `set_instances` when instances move; it is cheap enough to call e
 - Callbacks return `.Continue` or `.Stop`.
 - Overlap tests are against the surface: a sphere entirely inside a closed mesh does not touch it.
 - A ray through a shared edge hits both triangles, so counting hits is not a reliable
-  point-in-mesh test.
+  point-in-mesh test. Use `contains`.
+- `contains` and `signed_distance` need a closed mesh whose triangles all face outward, or all inward.
+- Coordinates are stored as `f32`, also with `build_flat_f64`. For large coordinates, such as map
+  coordinates in meters, subtract a point near the mesh first.
 - Triangles with a NaN or infinite vertex are never returned.
 - Ties go to the lowest triangle index, so results are deterministic.
 
@@ -129,6 +159,11 @@ return the same number of hits. The benchmark uses one mesh on one machine; `ben
   [Fast 3D Triangle-Box Overlap Testing](https://doi.org/10.1080/10867651.2001.10487535), 2001.
 - Triangle-triangle test: [separating axis test](https://en.wikipedia.org/wiki/Hyperplane_separation_theorem).
 - Feature set: [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) by Garrett Johnson.
+
+- Balancing of `DynamicBvh`: height-balanced trees. Georgy Adelson-Velsky and Evgenii Landis,
+  An algorithm for the organization of information, 1962.
+- Frustum planes: Gil Gribb and Klaus Hartmann, Fast Extraction of Viewing Frustum Planes from the
+  World-View-Projection Matrix, 2001.
 
 ## Versions
 

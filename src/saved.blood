@@ -24,7 +24,7 @@ pub fn Bvh.to_bytes(bvh: Bvh) -> Vec<u8> {
 /// Corrupt bytes return an error. If the mesh is a different one with the same number of triangles,
 /// results are still correct, but queries are slower.
 pub fn Bvh.from_bytes(bytes: [u8], positions: [math.Vec3], indices: [u32]) -> Bvh fails { Error } {
-    let count = inspect(positions, indices)?.to_u64()
+    let count = inspect(positions.len(), indices)?.to_u64()
     if bytes.len() < 12 || std.bytes.load_u32_le(bytes, 0) != MAGIC { fail .BadData }
     let size = std.bytes.load_u32_le(bytes, 8).to_u64()
     if std.bytes.load_u32_le(bytes, 4).to_u64() != count || bytes.len() != 12 + size * 8 + count * 4 { fail .BadData }

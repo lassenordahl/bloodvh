@@ -1,0 +1,328 @@
+/// The trees, frustums and inside tests must agree with looking at everything one by one.
+namespace bloodvh
+
+// Every node's box holds what is below it, siblings' heights differ by at most one, and all links agree.
+priv fn check_dynamic(tree: DynamicBvh) needs { std.test.Asserts } {
+    let leaves: u64 = 0
+    let todo: Vec<u64> = if tree.nodes.is_empty() { [] } else { [0] }
+    while todo.len() > 0 {
+        let at = todo.pop() ?? 0
+        let node = tree.nodes[at]
+        if node.count > 0 {
+            leaves += 1
+            let id = first_of(node)
+            assert tree.leaves[id].to_u64() == at && tree.heights[at] == 0
+            assert tree.boxes[id].is_empty() || surrounds(box_of(node), tree.boxes[id])
+        } else {
+            let left = first_of(node)
+            assert tree.parents[(left - 1) / 2].to_u64() == at
+            let (l, r) = (tree.heights[left], tree.heights[left + 1])
+            assert l <= r + 1 && r <= l + 1 && tree.heights[at] == std.num.max(l, r) + 1
+            for child in left..left + 2 {
+                assert box_of(tree.nodes[child]).is_empty() || surrounds(box_of(node), box_of(tree.nodes[child]))
+                todo.push(child)
+            }
+        }
+    }
+    assert leaves == tree.box_count().to_u64()
+}
+
+priv fn box_at(boxes: [Option<math.Aabb>], id: u32) -> math.Aabb { boxes[id.to_u64()] ?? math.Aabb.EMPTY }
+
+priv fn check_answers(tree: DynamicBvh, boxes: [Option<math.Aabb>], mut t: std.Tape, s: Space) needs { std.test.Asserts } {
+    let area = some_box(mut t, s)
+    let live: Vec<u32> = []
+    for i in 0..boxes.len() {
+        assert tree.get(i.to_u32()).is_some() == boxes[i].is_some()
+        if boxes[i] is .Some(b) && !b.is_empty() { live.push(i.to_u32()) }
+    }
+    let got: Vec<u32> = []
+    tree.for_each_in_box(area) { id =>
+        got.push(id)
+        .Continue
+    }
+    got.sort()
+    assert got == [i for i in live if box_at(boxes, i).intersects(area)]
+    got.clear()
+    tree.search({ b => b.intersects(area) }) { id =>
+        got.push(id)
+        .Continue
+    }
+    got.sort()
+    assert got == [i for i in live if box_at(boxes, i).intersects(area)]
+
+    let pairs: Vec<u64> = []
+    for i in live { for j in live { if i < j && box_at(boxes, i).intersects(box_at(boxes, j)) { pairs.push(i.to_u64() * 1000 + j.to_u64()) } } }
+    let found: Vec<u64> = []
+    tree.for_each_pair() { a, b =>
+        found.push(a.to_u64() * 1000 + b.to_u64())
+        .Continue
+    }
+    found.sort()
+    assert found == pairs
+
+    let from = point(mut t, s)
+    let best: Option<Nearest> = .None
+    for i in live {
+        let d = gap_sq(box_at(boxes, i), from).to_f32()
+        if (if best is .Some(b) { d < b.distance } else { true }) { best = .Some(Nearest { id: i, distance: d }) }
+    }
+    assert tree.nearest_by({ b => gap_sq(b, from).to_f32() }) { id => gap_sq(box_at(boxes, id), from).to_f32() } == best
+
+    // Each box holds a sphere of its own.
+    let ray = math.Ray.new(from, point(mut t, Space { far: 0.0, ..s }))
+    let slabs = slabs_of(ray, 0.0)
+    let first: Option<BoxHit> = .None
+    if can_hit(ray) {
+        for i in live {
+            let start = enter(slabs, box_at(boxes, i).min, box_at(boxes, i).max)
+            if start != MISS && (if first is .Some(f) { start < f.t } else { true }) { first = .Some(BoxHit { id: i, t: start }) }
+        }
+    }
+    assert tree.raycast(ray) { id, _ => .Some(enter(slabs, box_at(boxes, id).min, box_at(boxes, id).max)) } == first
+}
+
+test "boxes that come, go and move" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: t.pick(2) == 0, far: 0.0 }
+    let tree = DynamicBvh.new(if t.pick(2) == 0 { 0.0 } else { 0.5 })
+    let boxes: Vec<Option<math.Aabb>> = []
+    let most = 1 + t.pick(60)
+    for step in 0..t.pick(250) {
+        let next = if t.pick(12) == 0 { math.Aabb.EMPTY } else { some_box(mut t, s) }
+        let id = t.pick(most)
+        if id >= boxes.len() || boxes[id].is_none() {
+            let new = tree.insert(next).to_u64()
+            assert new <= boxes.len()
+            if new == boxes.len() { boxes.push(.Some(next)) } else {
+                assert boxes[new].is_none()
+                boxes[new] = .Some(next)
+            }
+        } else if t.pick(3) == 0 {
+            assert tree.remove(id.to_u32()) && !tree.remove(id.to_u32()) && !tree.update(id.to_u32(), next)
+            boxes[id] = .None
+        } else {
+            // Mostly small steps, which stay inside the margin.
+            let step = if t.pick(4) == 0 || boxes[id] is .Some(b) && b.is_empty() { next } else {
+                let old = boxes[id] ?? next
+                math.Aabb.new(old.min.add(math.Vec3.splat(0.25)), old.max.add(math.Vec3.splat(0.25)))
+            }
+            assert tree.update(id.to_u32(), step)
+            boxes[id] = .Some(step)
+        }
+        check_dynamic(tree)
+        if step % 16 == 0 { check_answers(tree, boxes, mut t, s) }
+    }
+    check_answers(tree, boxes, mut t, s)
+}
+
+test "boxes added in order don't make a deep tree" {
+    let tree = DynamicBvh.new()
+    for i in 0..4096 {
+        let at = math.Vec3.new(i.to_f32(), 0.0, 0.0)
+        assert tree.insert(math.Aabb.new(at, at)).to_u64() == i
+    }
+    check_dynamic(tree)
+    assert tree.heights[0] <= 17
+    for i in 0..4096 { assert tree.remove(i.to_u32()) }
+    assert tree.box_count() == 0 && tree.bounds().is_empty() && tree.nodes.is_empty()
+    assert tree.insert(FLOOR.bounds()) < 4096 && tree.box_count() == 1
+}
+
+test "a NaN box is never returned, and unknown ids are refused" {
+    let tree = DynamicBvh.new(std.f32.NAN)
+    let bad = tree.insert(math.Aabb.new(math.Vec3.splat(std.f32.NAN), math.Vec3.ONE))
+    let good = tree.insert(math.Aabb.new(math.Vec3.ZERO, math.Vec3.ONE))
+    let seen: Vec<u32> = []
+    tree.for_each_in_box(math.Aabb.new(math.Vec3.splat(-9.0), math.Vec3.splat(9.0))) { id =>
+        seen.push(id)
+        .Continue
+    }
+    assert seen == [good] && bad != good
+    // A box that shrinks does not keep its old room.
+    assert tree.update(good, math.Aabb.new(math.Vec3.ZERO, math.Vec3.splat(0.1))) && tree.bounds().max.x < 0.2
+    assert !tree.remove(7) && !tree.update(7, FLOOR.bounds()) && tree.get(7).is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ask_dynamic(mut tree: DynamicBvh, bvh: Bvh, rays: [math.Ray], mut hits: Vec<Option<Hit>>) -> u64 {
+    let n: u64 = 0
+    let frustum = Frustum.from_view_projection(math.Mat4.IDENTITY)
+    tree.for_each_in_frustum(frustum) { _ =>
+        n += 1
+        .Continue
+    }
+    tree.for_each_pair() { _, _ =>
+        n += 1
+        .Continue
+    }
+    if tree.update(0, math.Aabb.new(math.Vec3.ZERO, math.Vec3.ONE)) { n += 1 }
+    if tree.raycast(rays[0], std.f32.INFINITY, { _, _ => .Some(1.0) }).is_some() { n += 1 }
+    bvh.raycast_many(rays, mut hits)
+    if !bvh.contains(math.Vec3.ZERO) && bvh.signed_distance(math.Vec3.ZERO).is_some() { n += 1 }
+    n
+}
+
+test "moving boxes and the new queries don't allocate" {
+    let tree = DynamicBvh.new()
+    for _ in 0..3 { let _ = tree.insert(FLOOR.bounds()) }
+    let bvh = Bvh.build_with(2) { _ => FLOOR }
+    let rays = [math.Ray.new(at(1.0, 2.0, 1.0), math.Vec3.NEG_Y)]
+    let hits: Vec<Option<Hit>> = [.None, .None]
+    assert ask_dynamic(mut tree, bvh, rays, mut hits) >= 6
+    assert hits.len() == 1 && hits[0] is .Some(h) && h.triangle == 0
+}
+
+// Counts how many of the planes a point is behind, from the matrix.
+priv fn in_view(m: math.Mat4, p: math.Vec3) -> bool {
+    let c = m.mul_vec4(math.Vec4.new(p.x, p.y, p.z, 1.0))
+    c.x >= -c.w && c.x <= c.w && c.y >= -c.w && c.y <= c.w && c.z >= 0.0 && c.z <= c.w
+}
+
+test "nothing in view is left out" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: t.pick(2) == 0, far: 0.0 }
+    let eye = point(mut t, s)
+    let look = math.Mat4.look_at_rh(eye, point(mut t, Space { whole: false, far: 0.01 }), math.Vec3.Y)
+    let projection = if t.pick(2) == 0 { math.Mat4.perspective_rh_zo(0.9, 1.5, 0.1, 6.0) } else { math.Mat4.perspective_infinite_reverse_rh(0.9, 1.5, 0.1) }
+    let camera = projection.mul(look)
+    let frustum = Frustum.from_view_projection(camera)
+    let tris = [Triangle.new(point(mut t, s), point(mut t, s), point(mut t, s)) for _ in 0..t.pick(60)]
+    let bvh = Bvh.build_with(tris.len().to_u32()) { i => tris[i.to_u64()] }
+    let seen = Vec.filled(tris.len(), false)
+    bvh.for_each_in_frustum(frustum) { id, tri =>
+        assert !seen[id.to_u64()] && sees(frustum, tri)
+        seen[id.to_u64()] = true
+        .Continue
+    }
+    let boxes = [tri.bounds() for tri in tris]
+    let fixed = BoxBvh.build(boxes)
+    let moving = DynamicBvh.new(0.3)
+    for box in boxes { let _ = moving.insert(box) }
+    let from_fixed: Vec<u32> = []
+    fixed.for_each_in_frustum(frustum) { id =>
+        from_fixed.push(id)
+        .Continue
+    }
+    from_fixed.sort()
+    let from_moving: Vec<u32> = []
+    moving.for_each_in_frustum(frustum) { id =>
+        from_moving.push(id)
+        .Continue
+    }
+    from_moving.sort()
+    let want = [i.to_u32() for i in 0..boxes.len() if frustum.may_see(boxes[i])]
+    assert from_fixed == want && from_moving == want
+    for i in 0..tris.len() {
+        assert seen[i] == sees(frustum, tris[i])
+        for _ in 0..8 {
+            let (u, v) = (t.pick(9).to_f32() / 8.0, t.pick(9).to_f32() / 8.0)
+            let p = tris[i].a.lerp(tris[i].b, u).lerp(tris[i].c, v)
+            // A bent matrix or a point within rounding of a plane proves nothing.
+            if camera.is_finite() && in_view(camera, p) && in_view(camera, p.lerp(eye, 0.001)) { assert seen[i] && want.contains(i.to_u32()) }
+        }
+    }
+}
+
+priv fn sees_at(f: Frustum, x: f32, y: f32, z: f32) -> bool { f.may_see(math.Aabb.new(at(x, y, z), at(x + 0.5, y + 0.5, z + 0.5))) }
+
+test "a camera sees what is in front of it" {
+    let camera = math.Mat4.perspective_rh_zo(1.5707964, 1.0, 1.0, 10.0)
+    let frustum = Frustum.from_view_projection(camera)
+    // At z = -5 the view is 5 to every side.
+    assert sees_at(frustum, 0.0, 0.0, -5.0) && sees_at(frustum, 4.0, 0.0, -5.0) && sees_at(frustum, -5.0, 0.0, -5.0) && sees_at(frustum, 0.0, 4.0, -5.0)
+    assert !sees_at(frustum, 5.5, 0.0, -5.0) && !sees_at(frustum, -6.0, 0.0, -5.0) && !sees_at(frustum, 0.0, 5.5, -5.0) && !sees_at(frustum, 0.0, -6.0, -5.0)
+    assert !sees_at(frustum, 0.0, 0.0, 1.0) && !sees_at(frustum, 0.0, 0.0, -0.9) && !sees_at(frustum, 0.0, 0.0, -11.0)
+    assert !frustum.may_see(math.Aabb.EMPTY)
+}
+
+priv const CUBE: [u32; 36] = [
+    0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4
+    2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5
+]
+
+priv fn cube_corner(box: math.Aabb, i: u32) -> math.Vec3 {
+    math.Vec3.new(if i & 1 == 0 { box.min.x } else { box.max.x }, if i & 2 == 0 { box.min.y } else { box.max.y }, if i & 4 == 0 { box.min.z } else { box.max.z })
+}
+
+priv fn cubes(boxes: [math.Aabb], inward: bool) -> Bvh {
+    Bvh.build_with((boxes.len() * 12).to_u32()) { i =>
+        let box = boxes[i.to_u64() / 12]
+        let k = i.to_u64() % 12 * 3
+        let (b, c) = if inward { (k + 2, k + 1) } else { (k + 1, k + 2) }
+        Triangle { a: cube_corner(box, CUBE[k]), b: cube_corner(box, CUBE[b]), c: cube_corner(box, CUBE[c]) }
+    }
+}
+
+test "inside, outside and how far" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = Space { whole: t.pick(2) == 0, far: 0.0 }
+    let boxes: Vec<math.Aabb> = []
+    for _ in 0..1 + t.pick(5) {
+        let b = some_box(mut t, s)
+        if b.min.x < b.max.x && b.min.y < b.max.y && b.min.z < b.max.z { boxes.push(b) }
+    }
+    let bvh = cubes(boxes, t.pick(2) == 0)
+    for _ in 0..40 {
+        let p = point(mut t, s)
+        let .Some(near) = bvh.closest_point(p) else {
+            assert bvh.signed_distance(p).is_none() && !bvh.contains(p)
+            continue
+        }
+        // On the surface, either answer is right.
+        if near.distance < 0.0001 { continue }
+        let inside = false
+        for b in boxes { if b.contains(p) { inside = true } }
+        assert bvh.contains(p) == inside
+        assert bvh.signed_distance(p) == .Some(if inside { -near.distance } else { near.distance })
+        assert bvh.signed_distance(p, near.distance * 0.5).is_none()
+    }
+}
+
+priv fn tri_of(bvh: Bvh, id: u32) -> Triangle {
+    for slot in 0..bvh.ids.len() { if bvh.ids[slot] == id { return bvh.tris[slot] } }
+    FLOOR
+}
+
+test "a hollow cube is empty in the middle" {
+    let outer = [math.Aabb.new(math.Vec3.splat(-2.0), math.Vec3.splat(2.0))]
+    let hole = [math.Aabb.new(math.Vec3.splat(-1.0), math.Vec3.splat(1.0))]
+    let a = cubes(outer, false)
+    let b = cubes(hole, true)
+    let bvh = Bvh.build_with(24) { i => if i < 12 { tri_of(a, i) } else { tri_of(b, i - 12) } }
+    assert !bvh.contains(math.Vec3.ZERO) && bvh.contains(at(1.5, 0.0, 0.0)) && !bvh.contains(at(3.0, 0.0, 0.0))
+    assert bvh.signed_distance(math.Vec3.ZERO) == .Some(1.0) && bvh.signed_distance(at(1.5, 0.0, 0.0)) == .Some(-0.5)
+}
+
+test "a ray through a corner doesn't put a point inside" {
+    // The first ray hits a corner of the far cube exactly. The other cube makes the bounds include the point.
+    let corner = PROBES[0].scale(2.0)
+    let bvh = cubes([math.Aabb.new(corner, corner.add(math.Vec3.ONE)), math.Aabb.new(math.Vec3.splat(-2.0), math.Vec3.splat(-1.0))], false)
+    assert crosses(bvh, math.Vec3.ZERO, PROBES[0]) && !bvh.contains(math.Vec3.ZERO)
+}
+
+test "packed coordinates give the same tree" {
+    let points = [at(0.0, 0.0, 0.0), at(1.0, 0.5, 0.0), at(0.0, 1.0, 0.25), at(3.0, 1.0, 2.0)]
+    let indices: Vec<u32> = [0, 1, 2, 1, 3, 2]
+    let flat: Vec<f32> = []
+    for p in points {
+        flat.push(p.x)
+        flat.push(p.y)
+        flat.push(p.z)
+    }
+    let wide = [x.to_f64() for x in flat]
+    let bvh = Bvh.build(points, indices)?
+    let a = Bvh.build_flat(flat, indices)?
+    let b = Bvh.build_flat_f64(wide, indices)?
+    for i in 0..2u32 { assert tri_of(a, i) == tri_of(bvh, i) && tri_of(b, i) == tri_of(bvh, i) }
+    for i in 0..flat.len() {
+        flat[i] += 1.0
+        wide[i] += 1.0
+    }
+    a.refit_flat(flat, indices)?
+    b.refit_flat_f64(wide, indices)?
+    for i in 0..2u32 { assert tri_of(a, i).a == tri_of(bvh, i).a.add(math.Vec3.ONE) && tri_of(a, i) == tri_of(b, i) }
+    // Eleven numbers are only three vertices.
+    assert (try Bvh.build_flat(flat.view_of()[0..11], indices)).err() == .Some(Error.IndexOutOfRange { at: 4 })
+    assert (try a.refit_flat(flat, [0u32, 1, 2])).err() == .Some(Error.CountChanged)
+}

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2
+
+New functions. Nothing that was in 0.1.1 changed. Tested with Blood 0.0.22 and 0.0.26.
+
+- `DynamicBvh`, a tree over bounding boxes with `insert`, `update` and `remove`
+- `Frustum`, and `for_each_in_frustum` on `Bvh`, `BoxBvh` and `DynamicBvh`
+- `Bvh.contains` and `Bvh.signed_distance`, for closed meshes
+- `Bvh.raycast_many`
+- `Bvh.build_flat`, `build_flat_f64`, `refit_flat` and `refit_flat_f64`, for packed coordinates
+
 ## 0.1.1
 
 Fixes the build with Blood 0.0.26. The API is the same as in 0.1.0. Tested with Blood 0.0.22 and 0.0.26.

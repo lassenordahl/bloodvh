@@ -1,0 +1,275 @@
+/// A tree over bounding boxes that come, go and move one at a time.
+namespace bloodvh
+
+/// A bounding volume hierarchy that boxes can be added to, moved in and removed from, one at a time. Use it for the
+/// objects of a game or a simulation. If all boxes are known at the start, `BoxBvh` has faster queries.
+///
+/// ```blood
+/// let tree = bloodvh.DynamicBvh.new(0.1)
+/// let ball = tree.insert(ball_box)
+/// // Every frame:
+/// let _ = tree.update(ball, moved_box)
+/// tree.for_each_pair() { a, b =>
+///     collide(a, b)
+///     .Continue
+/// }
+/// ```
+pub struct DynamicBvh {
+    // The root is node 0. Siblings sit side by side, at 1 and 2, 3 and 4, and so on. A leaf's slot is its box's id.
+    priv nodes: Vec<Node>
+    // The levels below each node.
+    priv heights: Vec<u8>
+    // The parent of each pair of siblings, and the pairs that are not in use.
+    priv parents: Vec<u32>
+    priv free_pairs: Vec<u32>
+    // By id: the caller's box, and its leaf.
+    priv boxes: Vec<math.Aabb>
+    priv leaves: Vec<u32>
+    priv free_ids: Vec<u32>
+    priv margin: f32
+}
+
+priv const NOWHERE: u32 = std.u32.MAX
+
+/// Creates an empty tree. Each box is stored larger by `margin` on every side, so that `update` is quick while a box
+/// moves less than that. Queries still use the exact boxes. A margin below zero or NaN is the same as zero.
+pub fn DynamicBvh.new(margin: f32 = 0.0) -> DynamicBvh {
+    DynamicBvh { nodes: [], heights: [], parents: [], free_pairs: [], boxes: [], leaves: [], free_ids: [], margin: if margin > 0.0 { margin } else { 0.0 } }
+}
+
+/// Adds a box and returns its id, which stays the same until `remove`. Ids of removed boxes are used again. An empty
+/// box gets an id, but is never returned by a query. Traps for more than two billion boxes.
+pub fn DynamicBvh.insert(mut tree: DynamicBvh, box: math.Aabb) -> u32 {
+    if tree.free_ids.is_empty() {
+        tree.free_ids.push(tree.boxes.len().to_u32())
+        tree.boxes.push(math.Aabb.EMPTY)
+        tree.leaves.push(NOWHERE)
+    }
+    let id = tree.free_ids.pop() ?? NOWHERE
+    tree.boxes[id.to_u64()] = box
+    add_leaf(mut tree, id, widened(box, tree.margin))
+    id
+}
+
+/// Moves a box. Returns `false` if there is no box with this id.
+pub fn DynamicBvh.update(mut tree: DynamicBvh, id: u32, box: math.Aabb) -> bool {
+    if !tree.has(id) { return false }
+    let at = tree.leaves[id.to_u64()].to_u64()
+    let want = widened(box, tree.margin)
+    tree.boxes[id.to_u64()] = box
+    let now = box_of(tree.nodes[at])
+    // A box that has become much smaller gets a new place, too.
+    if surrounds(now, box) && area(now) <= area(want) * 4.0 { return true }
+    drop_leaf(mut tree, at)
+    add_leaf(mut tree, id, want)
+    true
+}
+
+/// Removes a box. Returns `false` if there is no box with this id.
+pub fn DynamicBvh.remove(mut tree: DynamicBvh, id: u32) -> bool {
+    if !tree.has(id) { return false }
+    let at = tree.leaves[id.to_u64()].to_u64()
+    drop_leaf(mut tree, at)
+    tree.leaves[id.to_u64()] = NOWHERE
+    tree.boxes[id.to_u64()] = math.Aabb.EMPTY
+    tree.free_ids.push(id)
+    true
+}
+
+/// The box with this id, as given to `insert` or `update`, or `.None` if it was removed.
+pub fn DynamicBvh.get(tree: DynamicBvh, id: u32) -> Option<math.Aabb> {
+    if tree.has(id) { .Some(tree.boxes[id.to_u64()]) } else { .None }
+}
+
+/// The number of boxes in the tree.
+pub fn DynamicBvh.box_count(tree: DynamicBvh) -> u32 { (tree.boxes.len() - tree.free_ids.len()).to_u32() }
+
+/// A bounding box of all boxes, including their margin. Empty if there are none.
+pub fn DynamicBvh.bounds(tree: DynamicBvh) -> math.Aabb { root_box(tree.nodes) }
+
+/// The nearest ray hit, or `.None`. The same as `BoxBvh.raycast`, with ids.
+///
+/// ```blood
+/// let hit = tree.raycast(ray) { id, max_t => balls[id.to_u64()].raycast(ray, max_t) }
+/// ```
+pub fn DynamicBvh.raycast(tree: DynamicBvh, ray: math.Ray, max_t: f32 = std.f32.INFINITY, hit: (u32, f32) -> Option<f32> fails E) -> Option<BoxHit> fails E {
+    if !can_hit(ray) { return .None }
+    let best: Option<BoxHit> = .None
+    let slabs = slabs_of(ray, 0.0)
+    walk_ray(tree.nodes, slabs, max_t) { slot, mut limit =>
+        let box = tree.boxes[slot]
+        let start = enter(slabs, box.min, box.max)
+        if start <= limit && start != MISS && !box.is_empty() {
+            let id = slot.to_u32()
+            if hit(id, limit)? is .Some(t) {
+                let first = if best is .Some(b) { t < b.t || id < b.id } else { true }
+                if t >= 0.0 && t <= limit && first {
+                    limit = t
+                    best = .Some(BoxHit { id, t })
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Calls `visit` with the id of every box that `overlaps` accepts, until it returns `.Stop`. `overlaps` is also called
+/// with the tree's inner boxes, and must accept every box that contains a match.
+pub fn DynamicBvh.search(tree: DynamicBvh, overlaps: math.Aabb -> bool fails E, visit: u32 -> Next fails E) fails E {
+    walk(tree.nodes, { box => overlaps(box)? }) { slot =>
+        if !tree.boxes[slot].is_empty() && overlaps(tree.boxes[slot])? { visit(slot.to_u32())? } else { .Continue }
+    }
+}
+
+/// Calls `f` with the id of every box that touches `box`, until it returns `.Stop`.
+pub fn DynamicBvh.for_each_in_box(tree: DynamicBvh, box: math.Aabb, f: u32 -> Next fails E) fails E {
+    walk(tree.nodes, { b => b.intersects(box) }) { slot =>
+        if tree.boxes[slot].intersects(box) { f(slot.to_u32())? } else { .Continue }
+    }
+}
+
+/// Calls `f` once for every pair of touching boxes, lower id first, until it returns `.Stop`. Use it for broad-phase
+/// collision detection.
+pub fn DynamicBvh.for_each_pair(tree: DynamicBvh, f: (u32, u32) -> Next fails E) fails E {
+    walk_pairs(tree.nodes, tree.nodes, { box => box }) { p, q =>
+        if p < q && tree.boxes[p].intersects(tree.boxes[q]) { f(p.to_u32(), q.to_u32())? } else { .Continue }
+    }
+}
+
+/// The nearest item by a custom distance, or `.None` if nothing is within `max_distance`. `to_box` must be a lower
+/// bound: never more than `to_item` for any item in that box. Ties go to the lowest id.
+pub fn DynamicBvh.nearest_by(tree: DynamicBvh, to_box: math.Aabb -> f32 fails E, max_distance: f32 = std.f32.INFINITY, to_item: u32 -> f32 fails E) -> Option<Nearest> fails E {
+    let best: Option<Nearest> = .None
+    walk_near(tree.nodes, max_distance.to_f64(), { box => to_box(box)?.to_f64() }) { slot, mut limit =>
+        if !tree.boxes[slot].is_empty() {
+            let distance = to_item(slot.to_u32())?
+            take_nearer(mut best, mut limit, slot.to_u32(), distance)
+        }
+    }
+    best
+}
+
+priv fn DynamicBvh.has(tree: DynamicBvh, id: u32) -> bool {
+    id.to_u64() < tree.leaves.len() && tree.leaves[id.to_u64()] != NOWHERE
+}
+
+// Joining with `EMPTY` turns NaN into an empty box.
+priv fn widened(box: math.Aabb, margin: f32) -> math.Aabb {
+    let clean = join(math.Aabb.EMPTY, box)
+    if box.is_empty() || clean.is_empty() { return math.Aabb.EMPTY }
+    let m = math.Vec3.splat(margin)
+    math.Aabb.new(clean.min.sub(m), clean.max.add(m))
+}
+
+priv fn surrounds(outer: math.Aabb, inner: math.Aabb) -> bool {
+    inner.min.x >= outer.min.x && inner.min.y >= outer.min.y && inner.min.z >= outer.min.z
+        && inner.max.x <= outer.max.x && inner.max.y <= outer.max.y && inner.max.z <= outer.max.z
+}
+
+priv fn leaf_node(id: u32, box: math.Aabb) -> Node { Node { lo: box.min, first: id, hi: box.max, count: 1 } }
+
+// Tells what's below a node that it moved to `at`.
+priv fn relink(mut tree: DynamicBvh, at: u64) {
+    let node = tree.nodes[at]
+    if node.count > 0 { tree.leaves[first_of(node)] = at.to_u32() } else { tree.parents[(first_of(node) - 1) / 2] = at.to_u32() }
+}
+
+// Goes down to a leaf, always to the child that grows less, and puts the new leaf beside it.
+priv fn add_leaf(mut tree: DynamicBvh, id: u32, box: math.Aabb) {
+    if tree.nodes.is_empty() {
+        tree.nodes.push(leaf_node(id, box))
+        tree.heights.push(0)
+        tree.leaves[id.to_u64()] = 0
+        return
+    }
+    let at: u64 = 0
+    while tree.nodes[at].count == 0 {
+        let left = first_of(tree.nodes[at])
+        let l = box_of(tree.nodes[left])
+        let r = box_of(tree.nodes[left + 1])
+        at = if area(join(r, box)) - area(r) < area(join(l, box)) - area(l) { left + 1 } else { left }
+    }
+    if tree.free_pairs.is_empty() {
+        tree.free_pairs.push(tree.parents.len().to_u32())
+        tree.parents.push(0)
+        for _ in 0..2 {
+            tree.nodes.push(leaf_node(id, box))
+            tree.heights.push(0)
+        }
+    }
+    let pair = (tree.free_pairs.pop() ?? NOWHERE).to_u64()
+    let left = pair * 2 + 1
+    tree.nodes[left] = tree.nodes[at]
+    tree.heights[left] = 0
+    relink(mut tree, left)
+    tree.nodes[left + 1] = leaf_node(id, box)
+    tree.heights[left + 1] = 0
+    relink(mut tree, left + 1)
+    tree.nodes[at] = Node { lo: box.min, first: left.to_u32(), hi: box.max, count: 0 }
+    tree.parents[pair] = at.to_u32()
+    repair(mut tree, at)
+}
+
+// Puts the leaf's sibling in the place of their parent.
+priv fn drop_leaf(mut tree: DynamicBvh, at: u64) {
+    if at == 0 {
+        tree.nodes.clear()
+        tree.heights.clear()
+        tree.parents.clear()
+        tree.free_pairs.clear()
+        return
+    }
+    let pair = (at - 1) / 2
+    let sibling = if at % 2 == 1 { at + 1 } else { at - 1 }
+    let up = tree.parents[pair].to_u64()
+    tree.nodes[up] = tree.nodes[sibling]
+    tree.heights[up] = tree.heights[sibling]
+    relink(mut tree, up)
+    tree.free_pairs.push(pair.to_u32())
+    repair(mut tree, up)
+}
+
+// Fits the boxes from a node up to the root, and keeps the heights of siblings within one of each other, as in an AVL
+// tree. Two billion boxes then make at most 45 levels, which fit in `Stack`.
+priv fn repair(mut tree: DynamicBvh, from: u64) {
+    let at = from
+    loop {
+        if tree.nodes[at].count == 0 {
+            balance(mut tree, at)
+            fit(mut tree, at)
+        }
+        if at == 0 { break }
+        at = tree.parents[(at - 1) / 2].to_u64()
+    }
+}
+
+priv fn fit(mut tree: DynamicBvh, at: u64) {
+    let left = first_of(tree.nodes[at])
+    let box = join(box_of(tree.nodes[left]), box_of(tree.nodes[left + 1]))
+    tree.nodes[at].lo = box.min
+    tree.nodes[at].hi = box.max
+    tree.heights[at] = std.num.max(tree.heights[left], tree.heights[left + 1]) + 1
+}
+
+// If one child is two levels taller, swaps the other child with the taller grandchild.
+priv fn balance(mut tree: DynamicBvh, at: u64) {
+    let left = first_of(tree.nodes[at])
+    let (hl, hr) = (tree.heights[left], tree.heights[left + 1])
+    let (tall, short) = if hl > hr + 1 { (left, left + 1) } else if hr > hl + 1 { (left + 1, left) } else { return }
+    let f = first_of(tree.nodes[tall])
+    let g = f + 1
+    let low = box_of(tree.nodes[short])
+    let pick = if tree.heights[f] != tree.heights[g] { tree.heights[f] > tree.heights[g] } else {
+        area(join(low, box_of(tree.nodes[g]))) <= area(join(low, box_of(tree.nodes[f])))
+    }
+    let other = if pick { f } else { g }
+    let node = tree.nodes[short]
+    let height = tree.heights[short]
+    tree.nodes[short] = tree.nodes[other]
+    tree.heights[short] = tree.heights[other]
+    tree.nodes[other] = node
+    tree.heights[other] = height
+    relink(mut tree, short)
+    relink(mut tree, other)
+    fit(mut tree, tall)
+}

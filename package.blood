@@ -2,7 +2,7 @@
 /// tests. For mouse picking, line of sight, physics, ray tracing and 3D games.
 Package {
     name: "bloodvh"
-    version: "0.1.1"
+    version: "0.1.2"
     src: "src"
     deps: [Dep { name: "math", source: .Blood }]
     caps: []
