@@ -56,9 +56,11 @@ function draw(blood, scene, now) {
   }
 }
 
-const blood = await loading;
-(function frame() {
-  const started = performance.now();
-  for (const scene of scenes) if (scene) draw(blood, scene, started);
-  setTimeout(frame, Math.max(4, FRAME - (performance.now() - started)));
-})();
+// Not a top-level await, so that the worker takes messages as soon as it has loaded.
+loading.then((blood) => {
+  (function frame() {
+    const started = performance.now();
+    for (const scene of scenes) if (scene) draw(blood, scene, started);
+    setTimeout(frame, Math.max(4, FRAME - (performance.now() - started)));
+  })();
+});
